@@ -1,5 +1,16 @@
 # ARVEN — Current state
 
+## Proposed, ON HOLD (owner: "stop for now", 2026-11-21): "Mentor" trading agent
+
+Owner wants an assistant that learns from the recorded trades, says when to enter / skip, weighs news and volatility,
+checks signals for them, advises on risk and on improving strategies, and takes in their knowledge and textbooks.
+Proposed as an agent, not a new LLM: (1) trade journal with entry context + "when it works" tables (no LLM);
+(2) automatic signal checks + daily Telegram digest; (3) risk adviser, ladder 0/0.25/0.5/1/max 2 % in YAML (no 10 %);
+(4) knowledge base (textbooks, owner's rules, owner-listed web sources -> hypotheses only); (5) mentor chat;
+(6) link to the hypothesis lab (H7). LLM only explains (rule 9). Provider: free Gemini API key planned (owner's Google
+AI Pro subscription does not include API access; use it for NotebookLM / Deep Research), fallback Ollama or Claude Haiku.
+Nothing built; waits for the owner's "yes" to stage 1.
+
 ## Binance through a proxy, request counter (2026-11-20)
 
 - **Why:** from about 2026-11-14 the ISP blocks Binance (DNS fails and, with the right IP, the TLS handshake is reset by
