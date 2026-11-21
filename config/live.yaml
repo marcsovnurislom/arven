@@ -5,6 +5,8 @@ poll_seconds: 10              # how often the process wakes up (REST data, Teleg
 event_delay_seconds: 5        # evaluate a 15m close this many seconds after it (Binance needs a moment to publish the bar)
 max_data_age_seconds: 180     # newest stored 1m bar older than this => data stale => no new signals (CLAUDE.md rule 5)
 data_refresh_seconds: 30      # between 15m closes, fetch new 1m bars of every market this often (charts, data age); null = off
+data_refresh_max_attempts: 2  # tries per request in those refreshes (the 15m tick keeps download.max_attempts)
+data_refresh_cooldown_seconds: 300   # a market whose refresh failed is left out of refreshes this long (2026-11-21: blocked Kraken made a poll last ~15 min)
 alert_recency_hours: 6        # signals found while catching up after downtime are stored but only alerted if this recent
 cost_profile: costs_cfd_justmarkets.yaml   # costs used to track every signal in R (broker CFD, spread only)
 include_open_interest: true   # REST-tail open interest every tick (Crowded Shorts needs oi_z)

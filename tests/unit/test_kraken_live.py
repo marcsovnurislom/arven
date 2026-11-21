@@ -10,7 +10,7 @@ import pytest
 from rest_helpers import FakeResponse
 
 from arven.data.download import Downloader, RetryPolicy
-from arven.data.kraken_live import parse_ohlc, select_new
+from arven.data.kraken_live import ohlc_url, parse_ohlc, select_new
 from arven.data.kraken_live import kraken_tail
 from arven.data.storage.db import connect
 
@@ -78,3 +78,18 @@ def test_kraken_tail_reports_an_unknown_symbol_and_a_failed_request(make_config)
     s = kraken_tail(fx, con, FRI, Downloader(RetryPolicy.from_config(fx.download), opener=bad, sleep=lambda s: None))
     assert s.klines_written == 0 and s.errors and "EService" in s.errors[0]
     con.close()
+
+
+def test_the_kraken_address_comes_from_the_config(make_config):
+    """2026-11-21: the ISP blocks api.kraken.com, so the live minutes go through the data proxy (download.kraken_base_url)."""
+    cfg = _fx_cfg(make_config)
+    direct = cfg.model_copy(update={"download": cfg.download.model_copy(update={"kraken_base_url": "https://api.kraken.com"})})
+    assert ohlc_url(direct, "EURUSD") == "https://api.kraken.com/0/public/OHLC?pair=EURUSD&interval=1"
+    assert type(cfg.download).model_fields["kraken_base_url"].default == "https://api.kraken.com"  # without the yaml line
+    proxied = cfg.model_copy(update={"download": cfg.download.model_copy(update={"kraken_base_url": "https://proxy.example/kraken/"})})
+    assert ohlc_url(proxied, "GBPUSD") == "https://proxy.example/kraken/0/public/OHLC?pair=GBPUSD&interval=1"
+    opener = _Opener(_payload([FRI]))
+    con = connect(proxied.data.database_path)
+    kraken_tail(proxied, con, FRI + 2 * MIN, Downloader(RetryPolicy.from_config(proxied.download), opener=opener, sleep=lambda s: None))
+    con.close()
+    assert str(opener.calls[0]).startswith("https://proxy.example/kraken/0/public/OHLC?pair=EURUSD")

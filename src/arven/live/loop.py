@@ -102,6 +102,10 @@ class LoopDeps:
     queue_event_reminder: Callable[[MacroEvent], None] | None = None  # one FOMC / CPI / NFP reminder
     macro_events: tuple[MacroEvent, ...] = ()  # config/macro_events.csv
     refresh_data: Callable[[datetime], dict[str, str]] | None = None  # 1m data of every market -> {market: error}
+    # the free-plan data proxy (arven.data.proxy_usage): flush the request counter -> report; one warning per threshold
+    proxy_usage: Callable[[datetime], Any] | None = None  # (now) -> UsageReport
+    queue_proxy_warning: Callable[[str, Any], None] | None = None  # (warning key, UsageReport)
+    proxy_warn_at: tuple[float, ...] = ()
 
 
 async def _run(fn: Callable[..., Any], *args: Any) -> tuple[Any, str | None]:
@@ -124,7 +128,8 @@ async def _maybe_refresh(live: LiveConfig, deps: LoopDeps, state: LoopState, now
     if last is not None and at_ms - int(last) < every * 1000:
         return
     errors, err = await _run(deps.refresh_data, at)
-    state.extra["data_refresh_ms"] = at_ms
+    # from the refresh's end: a refresh slower than the interval must not run again before every market (2026-11-21)
+    state.extra["data_refresh_ms"] = to_ms(now + timedelta(seconds=time.monotonic() - started))
     if err is not None or errors:
         log_event(log_path, event="data_refresh", status="error", detail=err or "; ".join(f"{k}: {v}" for k, v in errors.items()))
 
@@ -223,6 +228,9 @@ async def poll_once(live: LiveConfig, deps: LoopDeps, state: LoopState, now: dat
                 sent.append(key)
                 del sent[:-50]
 
+    if deps.proxy_usage is not None:
+        await _check_proxy_usage(deps, state, now, log_path)
+
     if deps.send_telegram is not None:
         res, err = await _run(deps.send_telegram)
         if err:
@@ -234,6 +242,32 @@ async def poll_once(live: LiveConfig, deps: LoopDeps, state: LoopState, now: dat
         if err is None and new_id is not None:
             state.telegram_update_id = new_id
     return status, detail
+
+
+async def _check_proxy_usage(deps: LoopDeps, state: LoopState, now: datetime, log_path: Path) -> None:
+    """Save the proxy request counter; warn once per threshold (and once when the forecast says the limit runs out).
+    The warnings re-arm when usage is back under every threshold with no shortfall forecast."""
+    from arven.data.proxy_usage import all_clear, warning_due
+
+    report, err = await _run(deps.proxy_usage, now)
+    if err is not None:
+        log_event(log_path, event="proxy_usage", status="error", detail=err)
+        return
+    warned: list[str] = state.extra.setdefault("proxy_usage_warned", [])
+    if all_clear(report, deps.proxy_warn_at):
+        warned.clear()
+        return
+    key = warning_due(report, deps.proxy_warn_at, warned)
+    if key is None:
+        return
+    if deps.queue_proxy_warning is not None:
+        _, err = await _run(deps.queue_proxy_warning, key, report)
+        if err is not None:
+            log_event(log_path, event="proxy_usage", status="error", detail=err)
+            return
+    warned.append(key)
+    log_event(log_path, event="proxy_usage", status="warned", detail=f"{key}: used {report.used}, {report.fraction:.0%}, "
+              f"runs out {report.runs_out_on.isoformat() if report.runs_out_on else 'never'}")
 
 
 def _market_state(state: LoopState, name: str) -> dict[str, Any]:

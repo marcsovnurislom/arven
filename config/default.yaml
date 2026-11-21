@@ -26,7 +26,14 @@ data:
 
 download:
   base_url: https://data.binance.vision
-  rest_base_url: https://fapi.binance.com   # Stage 8: live REST tail updates (klines, funding); public endpoints only
+  rest_base_url: https://arven-data.vercel.app   # Stage 8: live REST tail updates (klines, funding); public endpoints only. Proxy to fapi.binance.com since 2026-11-20 (ISP blocks Binance; deploy/vercel-proxy). Direct: https://fapi.binance.com
+  proxy_usage:                  # free Vercel Hobby limits of the proxy above (arven.data.proxy_usage); remove when going direct
+    requests_limit: 1000000     # function invocations per month (Hobby, as of 2026-11; check vercel.com/docs/limits)
+    cpu_seconds_limit: 14400    # Active CPU, 4 h per month (Hobby)
+    cpu_ms_per_request: 15      # measured 2026-11-20 with `vercel metrics`: ~520 ms CPU per ~34 requests
+    window_days: 30
+    warn_at: [0.7, 0.9]         # Telegram warning at 70% and 90% of the tighter limit (and once if the forecast runs out)
+  kraken_base_url: https://arven-data.vercel.app/kraken   # live EUR/USD, GBP/USD minutes; same proxy, route /kraken -> api.kraken.com (blocked by the ISP since ~2026-11-14). Direct: https://api.kraken.com
   timeout_seconds: 30
   max_attempts: 6
   backoff_initial_seconds: 1.0

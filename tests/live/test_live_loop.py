@@ -165,6 +165,30 @@ def test_data_is_refreshed_every_minute_between_closes_without_running_strategie
     assert n == []
 
 
+def test_a_slow_refresh_does_not_run_again_before_every_market(tmp_path, monkeypatch):
+    """2026-11-21: a refresh slower than data_refresh_seconds (a blocked feed retrying) ran again before each of 12
+    markets, so one poll took ~15 min. The interval now counts from the end of the previous refresh."""
+    import arven.live.loop as loop
+
+    clock = [1000.0]
+    monkeypatch.setattr(loop.time, "monotonic", lambda: clock[0])
+    calls = []
+
+    def slow_refresh(now):
+        calls.append(now)
+        clock[0] += 65.0  # longer than data_refresh_seconds (30)
+        return {}
+
+    def market(now):
+        clock[0] += 1.0
+        return FakeOut("ok", None)
+
+    rec = Recorder()
+    deps = rec.deps(refresh_data=slow_refresh, market_ticks={f"M{i}": market for i in range(12)})
+    run(poll_once(LiveConfig(data_refresh_seconds=30), deps, LoopState(), from_ms(T + 16 * MIN), tmp_path / "l"))
+    assert len(calls) == 1  # before: 13 (one before each market and one after); now 30 s after the slow one ended
+
+
 def test_a_long_poll_keeps_the_heartbeat_alive(tmp_path, make_config, monkeypatch):
     """2026-10-27: a catch-up poll after sleep ran for minutes and the web app said "pulse stale" for a live process;
     now the heartbeat says "working" every PULSE_SECONDS while a poll runs, then the poll's own status."""

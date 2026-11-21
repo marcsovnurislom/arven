@@ -27,7 +27,7 @@ from arven.data.download import Downloader, RetryPolicy
 from arven.data.rest_ingestion import RestTailSummary, bulk_insert_or_replace
 from arven.data.storage.db import now_ms
 
-KRAKEN_OHLC_URL = "https://api.kraken.com/0/public/OHLC"
+KRAKEN_OHLC_PATH = "/0/public/OHLC"  # under download.kraken_base_url (https://api.kraken.com, or the data proxy)
 KRAKEN_PAIRS = {"EURUSD": "EURUSD", "GBPUSD": "GBPUSD"}  # ARVEN symbol -> Kraken pair
 MIN_MS = Timeframe.M1.ms
 
@@ -61,6 +61,10 @@ def select_new(rows: Sequence[tuple], last_stored_ms: int | None, now_ms_: int, 
     return [r for r in rows if r[0] + MIN_MS <= now_ms_ and (last_stored_ms is None or r[0] > last_stored_ms) and bool(is_open(r[0]))]
 
 
+def ohlc_url(app: AppConfig, pair: str) -> str:
+    return f"{app.download.kraken_base_url.rstrip('/')}{KRAKEN_OHLC_PATH}?pair={pair}&interval=1"
+
+
 def fetch_new(app: AppConfig, last_ms: int | None, now_ms_: int, downloader: Downloader, summary: RestTailSummary) -> list[tuple]:
     """Kraken's closed, in-session minutes after ``last_ms`` (network only, no database); errors go to ``summary``."""
     pair = KRAKEN_PAIRS.get(app.market.symbol)
@@ -68,7 +72,7 @@ def fetch_new(app: AppConfig, last_ms: int | None, now_ms_: int, downloader: Dow
         summary.errors.append(f"kraken: no live pair for {app.market.symbol}")
         return []
     try:
-        rows = parse_ohlc(json.loads(downloader.fetch_bytes(f"{KRAKEN_OHLC_URL}?pair={pair}&interval=1")))
+        rows = parse_ohlc(json.loads(downloader.fetch_bytes(ohlc_url(app, pair))))
     except Exception as exc:  # noqa: BLE001 - recorded, the tick then sees stale data and stays NO_TRADE
         summary.errors.append(f"kraken {pair}: {exc}")
         return []
@@ -102,4 +106,4 @@ def kraken_tail(app: AppConfig, con: duckdb.DuckDBPyConnection, now_ms_: int, do
     return summary
 
 
-__all__ = ["KRAKEN_PAIRS", "fetch_new", "kraken_tail", "parse_ohlc", "select_new", "write_new"]
+__all__ = ["KRAKEN_PAIRS", "fetch_new", "ohlc_url", "kraken_tail", "parse_ohlc", "select_new", "write_new"]

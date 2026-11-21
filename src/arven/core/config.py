@@ -145,9 +145,29 @@ class DataConfig(_StrictModel):
         return timedelta(seconds=self.bar_availability_delay_seconds)
 
 
+class ProxyUsageConfig(_StrictModel):
+    """Free-plan limits of the proxy behind ``rest_base_url`` (``arven.data.proxy_usage``)."""
+
+    requests_limit: int = Field(gt=0)
+    cpu_seconds_limit: float = Field(gt=0)
+    cpu_ms_per_request: float = Field(ge=0)  # measured with `vercel metrics`; Active CPU cannot be counted locally
+    window_days: int = Field(ge=1, le=90)
+    warn_at: tuple[float, ...] = ()  # Telegram warning when this share of the tighter limit is used
+
+    @field_validator("warn_at")
+    @classmethod
+    def _shares(cls, v: tuple[float, ...]) -> tuple[float, ...]:
+        if any(not 0 < x <= 1 for x in v):
+            raise ValueError("warn_at values must be in (0, 1]")
+        return v
+
+
 class DownloadConfig(_StrictModel):
     base_url: str = Field(pattern=r"^https?://")
     rest_base_url: str = Field(pattern=r"^https?://")  # Stage 8: live REST tail updates (klines, funding)
+    proxy_usage: ProxyUsageConfig | None = None  # set when rest_base_url is a free-plan proxy (2026-11-20)
+    # Kraken public API (live EUR/USD, GBP/USD minutes, arven.data.kraken_live); proxied since 2026-11-21 (ISP block)
+    kraken_base_url: str = Field(default="https://api.kraken.com", pattern=r"^https?://")
     timeout_seconds: float = Field(gt=0, le=600)
     max_attempts: int = Field(ge=1, le=20)
     backoff_initial_seconds: float = Field(ge=0)

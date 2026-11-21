@@ -8,6 +8,9 @@ Three steps so the database is held as briefly as possible (the web app reads it
    tick's update would rebuild).
 Strategies are not run here; the 15m tick still evaluates every close and starts with its own REST tail. Errors are
 returned per market, never raised. Public endpoints only (CLAUDE.md rule 12).
+
+:class:`RefreshCooldown` (2026-11-21): a market whose refresh failed is left out of the next refreshes for a while, so
+one unreachable feed (Kraken blocked by the ISP) does not make every refresh wait for its retries.
 """
 
 from __future__ import annotations
@@ -60,12 +63,41 @@ def _binance_new(app: AppConfig, last: int | None, end_ms: int, downloader: Down
     return out
 
 
+class RefreshCooldown:
+    """Labels whose last refresh failed, each left out until ``failed_at + seconds`` (``seconds`` 0: never left out)."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self._until: dict[str, int] = {}
+
+    def active(self, label: str, now_ms: int) -> bool:
+        return now_ms < self._until.get(label, 0)
+
+    def update(self, attempted: Sequence[str], errors: dict[str, str], now_ms: int) -> None:
+        for label in attempted:
+            if label in errors and self.seconds > 0:
+                self._until[label] = now_ms + int(self.seconds * 1000)
+            else:
+                self._until.pop(label, None)
+
+
 def refresh_markets(apps: Sequence[tuple[str, AppConfig]], db: Path, now: datetime, downloader: Downloader | None = None,
-                    wait_seconds: float = 15.0) -> dict[str, str]:
-    """``apps``: (label, configuration) of every market. Returns ``{label: first error}`` for the markets that failed."""
+                    wait_seconds: float = 15.0, cooldown: RefreshCooldown | None = None) -> dict[str, str]:
+    """``apps``: (label, configuration) of every market. Returns ``{label: first error}`` for the markets that failed.
+    With ``cooldown``, markets still cooling down after a failure are skipped (not reported again)."""
+    now_ms = to_ms(now)
+    if cooldown is not None:
+        apps = [(label, a) for label, a in apps if not cooldown.active(label, now_ms)]
     if not apps:
         return {}
-    now_ms = to_ms(now)
+    errors = _refresh(apps, db, now_ms, downloader, wait_seconds)
+    if cooldown is not None:
+        cooldown.update([label for label, _ in apps], errors, now_ms)
+    return errors
+
+
+def _refresh(apps: Sequence[tuple[str, AppConfig]], db: Path, now_ms: int, downloader: Downloader | None,
+             wait_seconds: float) -> dict[str, str]:
     end_ms = now_ms // MIN_MS * MIN_MS  # the minute still forming is never fetched
     downloader = downloader or Downloader(RetryPolicy.from_config(apps[0][1].download))
     with connect(db, wait_seconds=wait_seconds) as con:
@@ -102,4 +134,4 @@ def refresh_markets(apps: Sequence[tuple[str, AppConfig]], db: Path, now: dateti
     return errors
 
 
-__all__ = ["refresh_markets"]
+__all__ = ["RefreshCooldown", "refresh_markets"]

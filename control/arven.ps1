@@ -62,6 +62,10 @@ function Status {
     Head "Сайт"
     if (SiteOk) { Say "Сайт отвечает: http://127.0.0.1:8000" "Green" } else { Say "Сайт не отвечает." "Red"; $problems += "сайт не отвечает" }
 
+    Head "Лимит прокси данных (Vercel)"
+    & $Py -m arven live proxy-usage --days 7
+    if ($LASTEXITCODE -eq 2) { $problems += "лимит прокси Vercel скоро закончится (см. выше)" }
+
     Head "Бэкапы"
     $b = Get-ChildItem (Join-Path $Repo "data\backups") -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($b) {

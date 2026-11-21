@@ -86,6 +86,11 @@ class LiveConfig(_StrictModel):
     # between 15m closes, fetch every market's new 1m bars this often (charts and the data-age gauge stay current;
     # strategies still run only at 15m closes). None = only at the 15m closes, as before 2026-10-27.
     data_refresh_seconds: float | None = Field(default=60.0, ge=20.0)
+    # 2026-11-21: a blocked feed (Kraken) made every refresh take ~65 s and ran one before each market, so a poll took
+    # ~15 min. Now a refresh tries a request this many times (the 15m tick keeps download.max_attempts), and a market
+    # whose refresh failed is left out of the refreshes for this long (its 15m tick still tries; 0 = never left out).
+    data_refresh_max_attempts: int = Field(default=2, ge=1, le=20)
+    data_refresh_cooldown_seconds: float = Field(default=300.0, ge=0.0)
     alert_recency_hours: float = Field(default=6.0, gt=0)  # catch-up signals older than this are stored, never alerted
     cost_profile: str = "costs_cfd_justmarkets.yaml"  # file in config/ used to resolve signals in R
     include_open_interest: bool = True  # REST-tail open interest (needed by Crowded Shorts' oi_z)

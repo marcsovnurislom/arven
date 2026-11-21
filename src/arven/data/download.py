@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from arven.core.config import DownloadConfig
+from arven.data.proxy_usage import METER
 
 USER_AGENT = "arven-research/0.1 (+public market data download)"
 _CHUNK = 1 << 16
@@ -108,6 +109,7 @@ class Downloader:
 
     def _open(self, url: str) -> Any:
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        METER.record(url)  # every attempt is one invocation of the free-plan proxy (counted only when configured)
         return self._opener(request, timeout=self.policy.timeout_seconds)
 
     def _with_retries(self, url: str, action: Callable[[int], Any]) -> Any:

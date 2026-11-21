@@ -798,7 +798,7 @@ def cmd_live_heartbeat(cfg: AppConfig, args: argparse.Namespace) -> int:
 
 def cmd_live_status(cfg: AppConfig, args: argparse.Namespace) -> int:
     from arven.core.live_config import load_live_config
-    from arven.core.time import from_ms
+    from arven.core.time import from_ms, utc_now
     from arven.paper.runs import paper_dir
     from arven.web.service import read_json
 
@@ -818,6 +818,10 @@ def cmd_live_status(cfg: AppConfig, args: argparse.Namespace) -> int:
         for sid, st in summary["strategies"].items():
             print(f"    {sid}: signals {st['signals']}, closed {st['closed']}, open {st['open']}, pending {st.get('pending', 0)}, "
                   f"cancelled {st.get('cancelled', 0)}, net {st['total_r']:+.2f} R")
+    if cfg.download.proxy_usage is not None:
+        from arven.data.proxy_usage import format_usage, load_usage, usage_path, usage_report
+
+        print(format_usage(usage_report(load_usage(usage_path(cfg.data.data_dir)), utc_now(), cfg.download.proxy_usage), "en"))
     return cmd_live_heartbeat(cfg, args) if (cfg.data.data_dir / "live" / "heartbeat.json").exists() else 0
 
 
@@ -1213,6 +1217,10 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--no-telegram", action="store_true", help="do not queue Telegram alerts")
     q.set_defaults(func=cmd_live_tick)
     lsub.add_parser("status", help="enabled strategies, the last summary and the heartbeat").set_defaults(func=cmd_live_status)
+    q = lsub.add_parser("proxy-usage", help="requests to the free-plan data proxy, the forecast and the last days (exit 2: the limit will run out)")
+    q.add_argument("--days", type=int, default=7, help="how many recent days to list")
+    q.add_argument("--lang", choices=("ru", "en"), default="ru")
+    q.set_defaults(func=cmd_live_proxy_usage)
     lsub.add_parser("heartbeat", help="the live process's heartbeat; non-zero exit if stale, missing or in error").set_defaults(func=cmd_live_heartbeat)
 
     p = sub.add_parser("news", help="Stage 9b: RSS ingestion + LLM structuring into a fixed schema (never a trading decision)")
@@ -1260,7 +1268,41 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("`live run/status/heartbeat` cover every market of config/live.yaml; only `live tick` takes --instrument")
     if args.command in ("ingest", "crosscheck") and cfg.market.exchange != "binance":
         raise SystemExit(f"`{args.command}` reads Binance bulk files; use `duka download/ingest` for {cfg.market.symbol}")
+    _count_proxy_requests(cfg)
     return args.func(cfg, args)
+
+
+def _count_proxy_requests(cfg: AppConfig) -> None:
+    """Count this process's requests to the free-plan data proxy (arven.data.proxy_usage); flushed at exit, and
+    every poll by the live loop."""
+    if cfg.download.proxy_usage is None:
+        return
+    import atexit
+
+    from arven.data.proxy_usage import METER, usage_path
+
+    METER.configure(cfg.download.rest_base_url)
+    atexit.register(lambda: METER.flush(usage_path(cfg.data.data_dir)))
+
+
+def cmd_live_proxy_usage(cfg: AppConfig, args: argparse.Namespace) -> int:
+    """Requests to the data proxy: the rolling window, the forecast, and the last days."""
+    from arven.core.time import utc_now
+    from arven.data.proxy_usage import format_usage, load_usage, usage_path, usage_report
+
+    pu = cfg.download.proxy_usage
+    if pu is None:
+        print("no proxy configured (download.proxy_usage in config/default.yaml) - nothing to count")
+        return 0
+    data = load_usage(usage_path(cfg.data.data_dir))
+    report = usage_report(data, utc_now(), pu)
+    print(format_usage(report, args.lang))
+    days = sorted((data.get("days") or {}).items())[-args.days:]
+    if days:
+        print("по дням (UTC):" if args.lang == "ru" else "per day (UTC):")
+        for day, n in days:
+            print(f"  {day}  {n:>7,}".replace(",", " "))
+    return 2 if report.runs_out_on is not None else 0
 
 
 if __name__ == "__main__":

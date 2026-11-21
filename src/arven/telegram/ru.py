@@ -51,6 +51,8 @@ VERDICT = {
 SYSTEM_TITLE = {
     "repeated errors": "повторяющиеся ошибки", "market data stale": "данные рынка устарели",
     "daily backup failed": "не удалась ежедневная резервная копия", "live loop started": "live-цикл запущен",
+    "data proxy limit": "расходуется лимит прокси данных (Vercel)",
+    "data proxy limit forecast": "прогноз: лимит прокси данных (Vercel) закончится",
 }
 
 _N = r"([-+]?\d+(?:\.\d+)?)"

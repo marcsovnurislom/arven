@@ -11,7 +11,7 @@ from rest_helpers import FakeBinanceRestOpener
 from arven.core.time import from_ms
 from arven.data.download import Downloader, RetryPolicy
 from arven.data.storage.db import connect
-from arven.live.refresh import refresh_markets
+from arven.live.refresh import RefreshCooldown, refresh_markets
 
 MIN = 60_000
 T0 = int(datetime(2026, 1, 5, tzinfo=UTC).timestamp() * 1000)  # a Monday 00:00 UTC
@@ -49,3 +49,31 @@ def test_a_failing_market_is_reported_and_the_others_still_update(make_config):
     con = connect(cfg.data.database_path)
     assert con.execute("SELECT count(*) FROM ohlcv_1m WHERE symbol = 'BTCUSDT'").fetchone()[0] == 4
     con.close()
+
+
+def test_a_failed_market_sits_out_the_next_refreshes_then_is_tried_again(make_config):
+    """2026-11-21: Kraken blocked by the ISP made every refresh wait ~65 s for its retries; a market whose refresh
+    failed is now left out for the cooldown, the others keep updating, and it is tried again afterwards."""
+    cfg = make_config(default__download__rest_base_url="http://fake")
+    con = connect(cfg.data.database_path)
+    bulk_insert_1m(con, [("BTCUSDT", T0, T0 + MIN, 100, 101, 99, 100.5, 1.0, 100.0, 10, 0.5, 50.0, "bulk/x", 0)])
+    con.close()
+    fx = cfg.model_copy(update={"market": cfg.market.model_copy(update={"symbol": "USDJPY", "exchange": "dukascopy", "session": "fx"})})
+    opener = FakeBinanceRestOpener([T0 + k * MIN for k in range(20)], [])
+    dl = Downloader(RetryPolicy.from_config(cfg.download), opener=opener, sleep=lambda s: None)
+    cool = RefreshCooldown(300)
+    db, apps = cfg.data.database_path, [("BTC", cfg), ("JPY", fx)]
+    assert list(refresh_markets(apps, db, from_ms(T0 + 4 * MIN), dl, cooldown=cool)) == ["JPY"]
+    assert cool.active("JPY", T0 + 4 * MIN) and not cool.active("BTC", T0 + 4 * MIN)
+    assert refresh_markets(apps, db, from_ms(T0 + 6 * MIN), dl, cooldown=cool) == {}  # JPY skipped, BTC updated
+    con = connect(db)
+    assert con.execute("SELECT max(open_time_ms) FROM ohlcv_1m WHERE symbol = 'BTCUSDT'").fetchone()[0] == T0 + 5 * MIN
+    con.close()
+    assert list(refresh_markets(apps, db, from_ms(T0 + 9 * MIN + 1), dl, cooldown=cool)) == ["JPY"]  # 5 min later: tried again
+    off = RefreshCooldown(0)
+    off.update(["JPY"], {"JPY": "x"}, T0)
+    assert not off.active("JPY", T0)  # 0 = never left out
+    ok = RefreshCooldown(300)
+    ok.update(["JPY"], {"JPY": "x"}, T0)
+    ok.update(["JPY"], {}, T0 + 400_000)
+    assert not ok.active("JPY", T0 + 400_001)  # a success clears it

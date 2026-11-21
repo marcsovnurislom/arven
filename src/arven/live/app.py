@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -202,12 +203,20 @@ def build_deps(
 
     macro_events = load_macro_events(config_dir)
 
+    from arven.data.download import Downloader, RetryPolicy
+    from arven.live.refresh import RefreshCooldown
+
+    refresh_downloader = Downloader(replace(RetryPolicy.from_config(app.download), max_attempts=live.data_refresh_max_attempts))
+    refresh_cooldown = RefreshCooldown(live.data_refresh_cooldown_seconds)
+
     def refresh_data(now: datetime) -> dict[str, str]:
         """New 1m bars (and their derived bars) for BTC and every enabled further market, fetched in parallel and
-        written in one short connection (arven.live.refresh). Errors per market are returned, never raised."""
+        written in one short connection (arven.live.refresh). Errors per market are returned, never raised; a market
+        that failed sits out the next refreshes for ``data_refresh_cooldown_seconds``."""
         from arven.live.refresh import refresh_markets
 
-        return refresh_markets([("BTC", app)] + [(n, a) for n, (_, a) in markets.items()], db, now, wait_seconds=WRITER_WAIT_S)
+        return refresh_markets([("BTC", app)] + [(n, a) for n, (_, a) in markets.items()], db, now, refresh_downloader,
+                               wait_seconds=WRITER_WAIT_S, cooldown=refresh_cooldown)
 
     def queue_event_reminder(event: MacroEvent) -> None:
         from arven import event_moves as evm
@@ -228,6 +237,20 @@ def build_deps(
             for chat in sorted(chat_ids):
                 enqueue(con, signal_id="event_reminder", event_type=f"{event.event_type}:{event.scheduled_at_ms}", chat_id=chat, text=text, now_ms=now_ms)
 
+    pu = app.download.proxy_usage
+
+    def proxy_usage(now: datetime) -> Any:
+        from arven.data.proxy_usage import METER, usage_path, usage_report
+
+        return usage_report(METER.flush(usage_path(app.data.data_dir), now), now, pu)
+
+    def queue_proxy_warning(key: str, report: Any) -> None:
+        from arven.data.proxy_usage import format_usage
+
+        title = "data proxy limit forecast" if key == "forecast" else "data proxy limit"
+        queue_system(f"proxy:{key}:{utc_now().date().isoformat()}", title,
+                     format_usage(report, lang) + "\n" + (ru_proxy_hint() if lang == "ru" else PROXY_HINT_EN))
+
     return LoopDeps(
         live_tick=live_tick,
         legacy_tick=legacy_tick if live.run_legacy_paper else None,
@@ -242,7 +265,19 @@ def build_deps(
         queue_event_reminder=queue_event_reminder if alerts_on else None,
         macro_events=macro_events,
         refresh_data=refresh_data if live.data_refresh_seconds else None,
+        proxy_usage=proxy_usage if pu is not None else None,
+        queue_proxy_warning=queue_proxy_warning if pu is not None and alerts_on else None,
+        proxy_warn_at=pu.warn_at if pu is not None else (),
     )
+
+
+PROXY_HINT_EN = ("If it runs out, the proxy stops until Vercel's next period and every market goes stale (NO_TRADE). "
+                 "To save requests: raise data_refresh_seconds in config/live.yaml. Details: `arven live proxy-usage`.")
+
+
+def ru_proxy_hint() -> str:
+    return ("Если лимит кончится, прокси остановится до нового периода Vercel, данные устареют и сигналов не будет (NO_TRADE). "
+            "Сэкономить запросы: увеличить data_refresh_seconds в config/live.yaml. Подробно: кнопка '1 Статус'.")
 
 
 __all__ = ["build_deps", "daily_summary_sections", "run_maintenance", "telegram_token_configured", "weekly_report_rows"]

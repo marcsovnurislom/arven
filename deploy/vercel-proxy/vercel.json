@@ -1,0 +1,8 @@
+{
+  "regions": ["fra1"],
+  "rewrites": [
+    { "source": "/fapi/:path*", "destination": "/api/proxy?p=/fapi/:path*" },
+    { "source": "/futures/:path*", "destination": "/api/proxy?p=/futures/:path*" },
+    { "source": "/kraken/:path*", "destination": "/api/proxy?p=/kraken/:path*" }
+  ]
+}
