@@ -79,6 +79,18 @@ class LiveMarketConfig(_StrictModel):
         return self
 
 
+class S7DrawingCheckConfig(_StrictModel):
+    """The S7 drawing check (``arven.engine.s7_check``): marks every new S7 signal "drawing OK" or the reasons it is not;
+    never changes or holds back a signal. Thresholds pre-registered for S7 v2 (``scripts/research/s7_v2.py``)."""
+
+    enabled: bool = True
+    max_wick_pierce_atr: float = Field(default=0.5, gt=0)
+    cluster_min_bars: int = Field(default=10, ge=1)
+    major_high_window_bars: int = Field(default=400, ge=1)
+    # the forward record of "passed" vs "failed" counts signals from this UTC date on (earlier ones were already seen)
+    evidence_from: str = Field(default="2026-11-25", pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
 class LiveConfig(_StrictModel):
     poll_seconds: float = Field(default=20.0, ge=1.0, le=600.0)
     event_delay_seconds: int = Field(default=5, ge=0, le=600)  # wait this long after a 15m close before evaluating it
@@ -98,6 +110,7 @@ class LiveConfig(_StrictModel):
     # a new signal opposite to another strategy's still-active signal on the same market (arven.live.conflicts):
     # "block" = the alert says do not enter, "note" = it only mentions the conflict, "off" = nothing. Records are unchanged.
     conflict_mode: Literal["block", "note", "off"] = "block"
+    s7_drawing_check: S7DrawingCheckConfig = Field(default_factory=S7DrawingCheckConfig)
     telegram: LiveTelegramConfig = Field(default_factory=LiveTelegramConfig)
     forward_review: ForwardReviewConfig = Field(default_factory=ForwardReviewConfig)
     maintenance: MaintenanceConfig = Field(default_factory=MaintenanceConfig)
@@ -136,4 +149,4 @@ def load_live_config(config_dir: Path | str | None = None) -> LiveConfig:
 
 
 __all__ = ["ForwardReviewConfig", "LiveConfig", "LiveMarketConfig", "MaintenanceConfig", "LiveStrategyConfig", "LiveTelegramConfig",
-           "load_live_config"]
+           "S7DrawingCheckConfig", "load_live_config"]

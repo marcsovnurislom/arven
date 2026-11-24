@@ -32,10 +32,12 @@ from arven.core.timeframes import Timeframe
 from arven.engine.grading import Grade
 from arven.engine.signal import EngineSignal, SignalVersions, TPLevel
 from arven.engine.signal_events import SignalUpdate, SignalUpdateKind
+from arven.engine.s7_check import DrawingCheck, DrawingCheckParams, check_drawing
 from arven.engine.strategy_crowded_shorts import CrowdedShortsBlock, CrowdedShortsParams, blocks, signal_mask
 from arven.engine.strategy_s7 import S7Params, S7Setup, detect_setups
+from arven.engine.strategy_s7 import atr as s7_atr
 from arven.engine.strategy_s7_plan import S7TradeParams, ladder_r, limit_orders, management_plan, stop_price
-from arven.live.base import LiveContext, LiveOutcome
+from arven.live.base import LiveContext, LiveOutcome, resolve_from_key
 from arven.paper.strategies_forward import event_times, process_events, resolve_signal
 from arven.telegram.chart import ChartOverlay
 
@@ -128,17 +130,23 @@ class S7Strategy:
         self.tf, self.p, self.tp = s7_params(cfg.params)
         self.min_smc_types = int(cfg.params.get("min_smc_types", 0))
 
-    def _state(self, ctx: LiveContext) -> dict[str, Any]:
-        """Setups since the forward start, their planned signals and the simulator context - once per tick."""
+    def _state(self, ctx: LiveContext, full: bool = False) -> dict[str, Any]:
+        """Setups since the forward start (or, unless ``full``, since the earliest decision time the tick still needs -
+        ``resolve_from_key``), their planned signals and the simulator context - once per tick."""
         key = f"s7:{self.strategy_id}"
-        if key not in ctx.cache:
+        if key not in ctx.cache or (full and not ctx.cache[key]["full"]):
             tf = S7_TFS[self.tf]
             b = ctx.bars[tf]
             # only the last S7_WARMUP_BARS bars before the forward window: the detector looks back at most lookback_bars
             # (400) and its Wilder ATR forgets its seed within a few hundred bars, so the setups are exactly those of the
             # full history (checked 2026-10-27 on BTC, gold and ETH, all six S7 variants, with 1000 bars already) at a
-            # fraction of the time - every tick used to re-scan 2020 onward (~16 s per variant per market)
-            first = int(np.searchsorted(b.open_time_ms + tf.ms, ctx.window.start_ms))
+            # fraction of the time - every tick used to re-scan 2020 onward (~16 s per variant per market).
+            # 2026-11-24: the same argument from the earliest time still needed this tick - finished signals are not
+            # replayed (arven.live.service), so a tick no longer re-scans the whole forward period (~1.4 s per variant).
+            need = None if full else ctx.cache.get(resolve_from_key(self.strategy_id))
+            start = ctx.window.start_ms if need is None else max(ctx.window.start_ms, int(need) - tf.ms)
+            first = int(np.searchsorted(b.open_time_ms + tf.ms, start))
+            is_full = start == ctx.window.start_ms
             b = b.tail_from(max(0, first - S7_WARMUP_BARS))
             close_ms = b.open_time_ms + tf.ms
             found = detect_setups(b.open, b.high, b.low, b.close, self.p, volume=b.volume)
@@ -152,7 +160,8 @@ class S7Strategy:
                 sig = self._signal(ctx, sim, s)
                 if sig is not None:
                     planned.append((s, sig))
-            ctx.cache[key] = {"sim": sim, "setups": setups, "planned": planned, "by_key": {natural_key(sig): s for s, sig in planned}, "bars": b}
+            ctx.cache[key] = {"sim": sim, "setups": setups, "planned": planned, "by_key": {natural_key(sig): s for s, sig in planned}, "bars": b,
+                              "full": is_full}
         return ctx.cache[key]
 
     def _signal(self, ctx: LiveContext, sim: Any, s: S7Setup) -> EngineSignal | None:
@@ -193,9 +202,27 @@ class S7Strategy:
     def resolve(self, ctx: LiveContext, signal: EngineSignal) -> LiveOutcome | None:
         st = self._state(ctx)
         s = st["by_key"].get(natural_key(signal))
+        if s is None and not st["full"]:  # not in the shortened scan: never guess, scan the whole forward period
+            st = self._state(ctx, full=True)
+            s = st["by_key"].get(natural_key(signal))
         if s is None:
             return None  # the setup is not in this tick's data (e.g. armed before the forward window)
         return s7_outcome(signal, simulate_setup(st["sim"], s, st["setups"].index(s)))
+
+    def drawing_check(self, ctx: LiveContext, signal: EngineSignal, p: DrawingCheckParams) -> DrawingCheck | None:
+        """The owner's drawing check (``arven.engine.s7_check``) of the setup behind ``signal`` - on the bars its indices
+        refer to, all closed by the arming close (``None`` if the setup is not in this tick's data)."""
+        st = self._state(ctx)
+        s = st["by_key"].get(natural_key(signal))
+        if s is None and not st["full"]:
+            st = self._state(ctx, full=True)
+            s = st["by_key"].get(natural_key(signal))
+        if s is None:
+            return None
+        b = st["bars"]
+        if "atr" not in st:
+            st["atr"] = s7_atr(b.high, b.low, b.close)
+        return check_drawing(s, b.high, b.low, st["atr"], p)
 
     def overlay(self, ctx: LiveContext, signal: EngineSignal) -> ChartOverlay | None:
         """The setup behind ``signal`` for its alert picture: the broken trend line and its touches, fib 0 / 0.5 / 1

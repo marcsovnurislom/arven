@@ -20,6 +20,7 @@ from typing import Any, Literal
 import lightgbm
 import numpy as np
 
+from arven.core.proc import run_hidden
 from arven.ml.calibration import IsotonicCalibrator
 from arven.ml.model import LightGBMModel, LogisticRegressionModel
 
@@ -31,8 +32,8 @@ ModelFamily = Literal["logistic", "lightgbm"]
 
 def git_state() -> tuple[str | None, bool | None]:
     try:
-        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False)
-        status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, timeout=30, check=False)
+        commit = run_hidden(["git", "rev-parse", "HEAD"], timeout=10)
+        status = run_hidden(["git", "status", "--porcelain"], timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None, None
     if commit.returncode != 0:

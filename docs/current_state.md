@@ -1,5 +1,72 @@
 # ARVEN — Current state
 
+## No black windows, faster passes, conflict rule measured (2026-11-24)
+
+Owner: "black windows pop up like a virus", "signals got fewer, updates used to take 15 s, now 10-16 min",
+"we don't know if 'do not enter' helps".
+
+- **Black windows - fixed.** The live process (`pythonw`) ran `git rev-parse` on every market tick and every data
+  refresh (`git_commit()` in `live/service.py`, ingestion records); `git.exe` is a console program, so Windows opened a
+  console window for each call. Now `arven.core.proc.run_hidden` (`CREATE_NO_WINDOW`) for every git call (`runs.py`,
+  `ml/artifact.py`, `data/storage/db.py`) and `git_commit()` is asked once per process. Test `tests/unit/test_proc.py`.
+- **Why signals were late / missing (measured, `data/live/live.jsonl` + Windows event log):**
+  1. one pass over 12 markets x 11 strategies took 4-5 min (median last market +318 s after the 15m close, up to
+     ~20 min after a wake-up); with one market (October) it was ~15 s;
+  2. the laptop sleeps / enters Modern Standby (events 42 / 506) - e.g. 2026-11-23 16:36 -> 11-24 05:39 UTC no
+     ticks at all; 2026-11-08 .. 11-19 the data was stale (Binance block, fixed 11-20). Power settings already say
+     display / sleep "never" on AC; lid on battery = sleep. Lasting fix: a host that never sleeps (docs/DEPLOY_SERVER.md).
+- **Faster passes (no rule changed):** profile of one BTC tick (20 s): S7 re-detected every setup since the forward start
+  (~17 000 15m bars, 7 variants, ~10 s) and every finished signal was replayed on the 1m data (~3.4 s).
+  - `live/service.py`: finished outcomes (closed; cancelled except `reason=no_data`) are kept for the process's life
+    (`_FINAL`) and not replayed; the earliest still-needed time goes to the strategy (`live.base.resolve_from_key`).
+  - `live/strategies.py` S7: detects from that time minus `S7_WARMUP_BARS` (the 2026-10-27 warm-up argument); a stored
+    signal not found in the shortened scan falls back to the full scan.
+  - Parity on the real data of all 12 markets (scratch script, read-only, old vs new cold vs new warm): every outcome
+    (state, net R, every update) identical; with cursors rewound 14 days the new signals are identical too (BTC 40,
+    gold 27, ETH 29, EUR/USD 1). Warm tick: BTC 15 -> 10 s, ETH 10.6 -> 5.1 s, gold 6.4 -> 3.0 s.
+  - Live restarted 12:43 UTC (stopped 12:34-12:43 for the parity run; one BNB tick at 12:32 failed on a database lock
+    held by that run and was redone). First warm pass, 13:00 close: BTC +33 s, last market (GBP/USD) **+139 s** (before:
+    median +318 s). Full suite 2577 passed. What is left of a pass: REST through the proxy and reading the bars, ~10 s
+    per market - next lever if needed (fetch all markets in parallel first, then compute).
+  - Tests: `test_finished_signals_are_not_replayed_on_later_ticks`, `test_a_cancellation_for_missing_data_is_replayed_again`,
+    `test_s7_scans_only_from_the_time_the_tick_still_needs_and_falls_back_to_the_full_period`.
+- **Conflict rule measured -> `conflict_mode: note` (owner's choice).** Retro check over every recorded live signal
+  (2026-07-01 .. 11-24, 12 markets, 3 838 signals, 3 536 closed; `arven.live.conflicts.check` on stored signals and
+  updates): `block` marked 79 % "do not enter" (3 019 signals, mean -0.021 R, sum -62.7 R); the ones it let through:
+  517, mean -0.222 R, sum -114.5 R (alone -0.055, "confirms" -0.300). The rule did not filter out the losers. All
+  strategies together are negative on this forward period (-177 R / 3 536, CFD costs); S6 is 65 % of all signals.
+  Caveats: one 5-month period, overlapping signals are not independent.
+- **Stage 1 done (same day, owner: "start with the first stage"; choices: mark, all S7 models, then "add S7 v2 +
+  the controller"):**
+  - Development look (S7 15m, 1 526 trades, all markets; validation / new data untouched): crooked line -0.18 R vs
+    -0.05, line not from the earlier major extreme -0.12 vs -0.03, touches bunched -0.09 vs -0.06; "setup too old" not
+    supported (+0.00 vs -0.10); trades passing every check still -0.13. The owner's "wrong" verdicts track the outcome
+    (2 of 23 won vs 12 of 18 "ok") - they were given with the result visible.
+  - `arven.engine.s7_check` (pure, no bar after the break read - tested): crooked (> `max_wick_pierce_atr` 0.5 ATR),
+    not_from_major (a more extreme confirmed swing within 400 bars back from the break), clustered (< 10 bars) - S7 v2's
+    pre-registered thresholds, `config/live.yaml` `s7_drawing_check`. Every S7 signal (not S7-Fit A) gets one record in
+    `<market>/paper/s7_checks.jsonl` (older signals once, `backfill: true`); the Telegram alert starts with "Проверка
+    рисунка: ✓" or "✗ <reasons>" (never holds a signal back); `strategies_summary.json` `drawing_check` splits
+    passed / failed from `evidence_from` 2026-11-25 (earlier = seen, `before_*`). A failing check is logged in
+    `check_errors`, never stops the tick.
+  - On the recorded live S7 signals (seen period): 95 % of the old models' signals fail at least one check (mostly
+    not_from_major) - the live detector draws lines its own way. Hence **`s7_v2`** added on all 12 markets: the live S7
+    15m + `V2_CHANGES` of `scripts/research/s7_v2.py` (frozen, pinned by a test; its one evaluation was NOT SUPPORTED:
+    validation -0.11 vs -0.26 R per trade). Catch-up since 2026-07-01: 254 signals, 219 closed, -16.6 R (research,
+    forward to 10-28: 158 / -21.2 R). Note: 61 of v2's own signals fail not_from_major (v2 searches from the previous
+    setup, the check 400 bars back) - definitions left as fixed, not tuned after seeing results.
+  - Live restarted 14:13 UTC; check records per market equal a read-only dry run exactly. Pass with s7_v2: BTC +38 s,
+    ~12 s per market after it (14:45 close, ~2.5-3 min for all 12; my profiling runs slowed the 14:30 pass to +297 s). Tests: `tests/unit/test_s7_check.py`,
+    live-service check tests, s7_v2 / threshold pins, ru text; full suite 2585 passed before s7_v2, then web / live /
+    telegram / unit 481 passed.
+  - Verdict rule (forward review, 30 closed per group): from 2026-11-25 compare s7_v2 vs s7_trend_break_fib, and
+    passed vs failed within the old models.
+- **Next (owner's order):** S7 "controller" (done, above) - an automatic check of every S7 setup's drawing built from the owner's 23
+  "wrong" trade verdicts (`data/s7_study/trade_labels.json`: crooked line / a low inside the line, line not from the
+  earlier major low, touches clustered in a range, setup too old, stop not behind the last swing); then the
+  meta-strategy (deterministic, conditions where strategies worked, pre-registered, LLM only explains - rule 9);
+  then the TP / stop system. Each waits for the owner's "yes" to its design.
+
 ## Proposed, ON HOLD (owner: "stop for now", 2026-11-21): "Mentor" trading agent
 
 Owner wants an assistant that learns from the recorded trades, says when to enter / skip, weighs news and volatility,

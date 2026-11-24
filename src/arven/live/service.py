@@ -22,7 +22,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,9 +39,11 @@ from arven.core.timeframes import Timeframe
 from arven.data.reader import EXTRA_TIMEFRAMES, load_1m_bars, load_bar_map, load_feature_inputs, load_funding_window, open_readonly
 from arven.data.rest_ingestion import RestTailSummary
 from arven.data.storage.db import connect, git_commit
+from arven.engine.s7_check import DrawingCheckParams
 from arven.engine.signal import EngineSignal
+from arven.engine.signal_events import SignalUpdateKind
 from arven.engine.signal_store import append_signal, append_update, read_signals, read_updates
-from arven.live.base import LiveContext, LiveOutcome, LiveStrategy
+from arven.live.base import LiveContext, LiveOutcome, LiveStrategy, resolve_from_key
 from arven.live.conflicts import ActiveSignal, check, end_of, priority
 from arven.live.registry import build_strategies, needs_features
 from arven.live.review import forward_review
@@ -55,6 +57,89 @@ MIN15 = Timeframe.M15.ms
 MIN1 = Timeframe.M1.ms
 HOUR_MS = 3_600_000
 WEEK_MS = 7 * 86_400_000
+
+
+# Final outcomes (closed, or cancelled for a reason that later data cannot undo), kept for the life of the process:
+# (market root, strategy id, signal id) -> outcome. Replaying a finished signal on the 1m data every tick gave the same
+# result every time and cost ~3 s per market (2026-11-24 profile: ~300 stored signals per market); its updates are in
+# the store already. Not kept: "cancelled" for missing data (a gap filled later may turn it into a trade).
+_FINAL: dict[tuple[str, str, str], LiveOutcome] = {}
+NOT_FINAL_CANCEL = "reason=no_data"
+
+
+def is_final(o: LiveOutcome) -> bool:
+    if o.state == "closed":
+        return True
+    return o.state == "cancelled" and not any(u.kind == SignalUpdateKind.CANCELLED and u.detail == NOT_FINAL_CANCEL for u in o.updates)
+
+
+CHECKS_FILE = "s7_checks.jsonl"  # one line per S7 signal: the owner's drawing check (arven.engine.s7_check)
+
+
+def read_drawing_checks(path: Path) -> dict[str, dict[str, Any]]:
+    if not path.exists():
+        return {}
+    rows = (json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip())
+    return {r["signal_id"]: r for r in rows}
+
+
+def record_drawing_checks(live: LiveConfig, strategies: Sequence[LiveStrategy], outcome: LiveTickOutcome, ctx: LiveContext, path: Path,
+                          now_ms: int) -> dict[str, dict[str, Any]]:
+    """Every signal of a strategy with a ``drawing_check`` (S7) gets one record: new signals at once, signals recorded
+    before the check existed once (``backfill``; ``passed`` None if its setup is no longer in the data). A failed check
+    is reported in ``outcome.check_errors`` and retried next tick; the signal itself is never touched."""
+    cfg = live.s7_drawing_check
+    if not cfg.enabled:
+        return {}
+    have = read_drawing_checks(path)
+    params = DrawingCheckParams(cfg.max_wick_pierce_atr, cfg.cluster_min_bars, cfg.major_high_window_bars)
+    rows = []
+    for strat in strategies:
+        draw = getattr(strat, "drawing_check", None)
+        st = outcome.strategies.get(strat.strategy_id)
+        if draw is None or st is None or st.error:
+            continue
+        new_ids = {s.signal_id for s in st.new_signals}
+        for s in [o.signal for o in st.outcomes] + [s for s in st.new_signals if s.signal_id not in {o.signal.signal_id for o in st.outcomes}]:
+            if s.signal_id in have:
+                continue
+            try:
+                chk = draw(ctx, s, params)
+            except Exception as exc:  # noqa: BLE001 - a check must never stop the tick
+                outcome.check_errors.append(f"{s.signal_id}: {type(exc).__name__}: {exc}")
+                continue
+            row = {"signal_id": s.signal_id, "strategy": strat.strategy_id, "time_ms": s.event_time_ms, "checked_at_ms": now_ms,
+                   "backfill": s.signal_id not in new_ids, "passed": None if chk is None else chk.passed,
+                   "reasons": [] if chk is None else list(chk.reasons)}
+            have[s.signal_id] = row
+            rows.append(row)
+    if rows:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
+    return have
+
+
+def drawing_check_summary(live: LiveConfig, outcome: LiveTickOutcome, checks: dict[str, dict[str, Any]], weeks: float) -> dict[str, Any] | None:
+    """Per S7 strategy: the record of signals whose drawing passed vs failed, from ``evidence_from`` on (earlier signals
+    were already looked at when the check was designed - shown apart, never as evidence)."""
+    cfg = live.s7_drawing_check
+    if not cfg.enabled or not checks:
+        return None
+    start = to_ms(datetime.fromisoformat(cfg.evidence_from).replace(tzinfo=UTC))
+    out: dict[str, Any] = {"evidence_from": cfg.evidence_from, "strategies": {}}
+    for sid, st in outcome.strategies.items():
+        mine = [(o, checks[o.signal.signal_id]) for o in st.outcomes if o.signal.signal_id in checks and checks[o.signal.signal_id]["passed"] is not None]
+        if not mine:
+            continue
+        part = lambda new, ok: [o for o, c in mine if (o.signal.event_time_ms >= start) == new and c["passed"] == ok]  # noqa: E731
+        out["strategies"][sid] = {
+            "passed": summarize(part(True, True), weeks, live.forward_review.min_closed),
+            "failed": summarize(part(True, False), weeks, live.forward_review.min_closed),
+            "before_passed": summarize(part(False, True), weeks, live.forward_review.min_closed),
+            "before_failed": summarize(part(False, False), weeks, live.forward_review.min_closed),
+        }
+    return out
 
 
 def load_costs(config_dir: Path, name: str) -> CostsConfig:
@@ -89,6 +174,7 @@ class LiveTickOutcome:
     summary: dict[str, Any] | None = None
     detail: str = ""
     charts: int = 0  # alert pictures drawn (docs/FEATURES_PLAN.md H5)
+    check_errors: list[str] = field(default_factory=list)  # an S7 drawing check that failed to run (the signal is unaffected)
     chart_errors: list[str] = field(default_factory=list)  # a picture that could not be drawn: that alert goes as text
 
     @property
@@ -135,7 +221,8 @@ def run_live_tick(
     """One tick (see the module docstring). ``telegram_enqueue(con, signal_id, event_type, chat_id, text, now_ms)``
     is injectable for tests; by default the real outbox."""
     from arven.telegram.chart import candles_until, chart_language, render_signal_chart
-    from arven.telegram.messages import chart_title, format_conflict_note, format_new_signal, format_signal_update, update_label
+    from arven.telegram.messages import (chart_title, format_conflict_note, format_drawing_check, format_new_signal, format_signal_update,
+                                         update_label)
     from arven.telegram.outbox import charts_dir, enqueue, save_chart
 
     now = now or utc_now()
@@ -220,6 +307,8 @@ def run_live_tick(
         try:
             stored = read_signals(signals_root, sid)
             after = cursors.get(sid, window.start_ms - 1)
+            fkey = lambda s, sid=sid: (str(app.market_root), sid, s.signal_id)  # noqa: E731
+            ctx.cache[resolve_from_key(sid)] = min([after, *(s.event_time_ms for s in stored if fkey(s) not in _FINAL)])
             known = {natural_key(s) for s in stored}
             fresh: list[EngineSignal] = []  # new signals to alert, formatted below once the record is known
             for s in strat.scan(ctx, after, through, stored):
@@ -234,6 +323,9 @@ def run_live_tick(
             have = {(u.signal_id, u.time_ms, u.kind.value, u.detail) for u in read_updates(signals_root, sid)}
             update_alerts: list[tuple[str, str, str]] = []
             for s in [*stored, *st.new_signals]:
+                if (done := _FINAL.get(fkey(s))) is not None:
+                    st.outcomes.append(done)  # finished earlier in this process: same result, updates already stored
+                    continue
                 res = strat.resolve(ctx, s)
                 if res is None:
                     continue
@@ -246,10 +338,13 @@ def run_live_tick(
                     if live.telegram.send_updates and now_ms - u.time_ms <= recency_ms:
                         picture(strat, s, _update_event_type(u), u)
                         update_alerts.append((s.signal_id, _update_event_type(u), format_signal_update(s, u, lang)))
+                if is_final(res):
+                    _FINAL[fkey(s)] = res  # only after all its updates are stored
             later.append((strat, st, fresh, update_alerts))
         except Exception as exc:  # noqa: BLE001 - one strategy's failure must not stop the others
             st.error = f"{type(exc).__name__}: {exc}"
     cursor_path.write_text(json.dumps(cursors, sort_keys=True), encoding="utf-8")
+    checks = record_drawing_checks(live, strategies, outcome, ctx, root / CHECKS_FILE, now_ms)
 
     # every strategy is resolved now: a new signal can be checked against the others' active signals (arven.live.conflicts)
     order = {s.strategy_id: k for k, s in enumerate(strategies)}
@@ -260,6 +355,9 @@ def run_live_tick(
         for s in fresh:  # same order as before: the strategy's new signals, then its updates
             picture(strat, s, "new_signal")
             text = format_new_signal(s, track_record(st.outcomes, window.start_ms, s.signal_id), lang)
+            chk = checks.get(s.signal_id)
+            if chk is not None and chk["passed"] is not None:
+                text = f"{format_drawing_check(chk['reasons'], lang)}\n\n{text}"
             if live.conflict_mode != "off":
                 me = ActiveSignal(s.signal_id, strat.strategy_id, getattr(strat, "title", strat.strategy_id), getattr(strat, "tf", "15m"), s.side,
                                   s.event_time_ms, None, priority(getattr(strat, "tf", "15m"), order[strat.strategy_id]))
@@ -291,6 +389,7 @@ def run_live_tick(
         "status": outcome.status, "cost_profile": f"config/{live.cost_profile}", "git_commit": ctx.git_commit,
         "strategies": {sid: summarize(st.outcomes, weeks, live.forward_review.min_closed) | {"title": next((s.title for s in strategies if s.strategy_id == sid), sid), "error": st.error}
                        for sid, st in outcome.strategies.items()},
+        "drawing_check": drawing_check_summary(live, outcome, checks, weeks),
         "agreement_hypothesis": agreement_summary([o for v in as_forward.values() for o in v]),
         "trades": trade_log(as_forward),
         "closed_signals": sorted(

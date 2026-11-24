@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import subprocess
 import time
 import uuid
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import duckdb
 
+from arven.core.proc import run_hidden
 from arven.core.time import to_ms, utc_now
 from arven.data.storage.schema import DDL, SCHEMA_VERSION
 
@@ -48,11 +50,12 @@ def new_run_id() -> str:
     return utc_now().strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
 
 
+@functools.cache
 def git_commit() -> str | None:
+    """The checked-out commit, asked once per process (the running code does not change until a restart; a call per
+    tick started ``git.exe`` - and a console window - dozens of times an hour)."""
     try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=False
-        )
+        out = run_hidden(["git", "rev-parse", "HEAD"], timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0:

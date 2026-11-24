@@ -24,6 +24,13 @@ from arven.engine.signal import EngineSignal
 from arven.engine.signal_events import SignalUpdate
 
 
+def resolve_from_key(strategy_id: str) -> str:
+    """``LiveContext.cache`` key set by the live tick before a strategy's ``scan``: the earliest decision time whose
+    signals still need ``scan`` or ``resolve`` this tick (everything earlier is finished). S7 detects setups only from
+    there (plus its warm-up) instead of from the forward start. Absent = everything since the forward start."""
+    return f"resolve_from_ms:{strategy_id}"
+
+
 @dataclass(frozen=True, slots=True)
 class LiveOutcome:
     """Where one stored signal stands after replaying the data available now."""

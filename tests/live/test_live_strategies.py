@@ -17,7 +17,7 @@ from arven.live.strategies import natural_key, s7_outcome, s7_params
 def test_repo_live_config_is_valid_and_every_kind_is_registered():
     live = load_live_config()
     assert [s.id for s in live.strategies] == ["s4_impulse_retest", "s5_squeeze_breakout", "s6_trend_pullback", "s7_trend_break_fib", "s7_smc",
-                                               "s7_1h", "s7_4h", "s7_30m", "s7_1d", "s7_fit_a", "crowded_shorts"]
+                                               "s7_1h", "s7_4h", "s7_30m", "s7_1d", "s7_fit_a", "s7_v2", "crowded_shorts"]
     assert all(s.kind in KINDS for s in live.strategies)
     # the 30m / 1d variants are the live S7 with only tf changed (YAML merge key), so the 15m strategy stays the reference
     base = dict(live.strategies[3].params)
@@ -219,3 +219,75 @@ def test_s7_fit_a_is_configured_as_fitted_and_rejects_missing_fit_params():
     assert all(any(s.id == "s7_fit_a" for s in m.strategies) for m in live.markets)
     with pytest.raises(ValueError):
         S7FitStrategy(LiveStrategyConfig(id="x", kind="s7_fit", params={"tf": "1h", "stop_atr": 1.5}))
+
+
+def test_s7_scans_only_from_the_time_the_tick_still_needs_and_falls_back_to_the_full_period(monkeypatch):
+    """2026-11-24 (speed): with ``resolve_from_key`` set, the detector gets S7_WARMUP_BARS bars before that time instead
+    of before the forward start; a stored signal whose setup is not in that shortened scan triggers the full scan
+    (never a guess, never a dropped outcome)."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    import arven.live.strategies as mod
+    from arven.live.base import resolve_from_key
+
+    s7 = next(s for s in load_live_config().strategies if s.id == "s7_trend_break_fib")
+    strat = mod.S7Strategy(LiveStrategyConfig(id="s7x", kind="s7", params=s7.params))
+    m15, n, fwd_i = 15 * 60_000, 20_000, 12_000
+    t = 1_782_864_000_000 + np.arange(n, dtype=np.int64) * m15
+
+    class Bars(SimpleNamespace):
+        def tail_from(self, i):
+            return Bars(open_time_ms=self.open_time_ms[i:], open=None, high=None, low=None, close=None, volume=None)
+
+    bars = Bars(open_time_ms=t, open=None, high=None, low=None, close=None, volume=None)
+    seen: list[int] = []
+    monkeypatch.setattr(mod, "detect_setups", lambda o, h, low, c, p, volume=None: [])
+    monkeypatch.setattr(mod, "make_context", lambda *a, **k: seen.append(len(a[0])) or "sim")
+    monkeypatch.setattr(mod.S7Bars, "from_series", staticmethod(lambda b: b.open_time_ms))
+    window = SimpleNamespace(start_ms=int(t[fwd_i]) + m15)
+    app = SimpleNamespace(session_calendar=lambda: None)
+    tfb = {tf: bars for tf in mod.Timeframe}
+
+    def ctx(need):
+        c = SimpleNamespace(bars=tfb, window=window, through_ms=int(t[-1]) + m15, market=None, costs=None, app=app, cache={})
+        if need is not None:
+            c.cache[resolve_from_key("s7x")] = need
+        return c
+
+    full = ctx(None)
+    strat.scan(full, 0, full.through_ms, [])
+    assert full.cache["s7:s7x"]["full"] and seen[-1] == n - fwd_i + mod.S7_WARMUP_BARS  # forward start - warm-up
+    short = ctx(int(t[n - 10]))
+    strat.scan(short, int(t[n - 10]), short.through_ms, [])
+    assert not short.cache["s7:s7x"]["full"] and seen[-1] == 12 + mod.S7_WARMUP_BARS  # from a bar before the needed time - warm-up
+    assert strat.resolve(short, _signal()) is None  # unknown setup: the full scan was tried before giving up
+    assert short.cache["s7:s7x"]["full"] and seen[-1] == n - fwd_i + mod.S7_WARMUP_BARS
+
+
+def test_s7_v2_is_the_frozen_pre_registered_rule_on_every_market():
+    """s7_v2 (2026-11-24) = the live S7 15m with exactly scripts/research/s7_v2.py's V2_CHANGES (commit 023105e, before
+    its one evaluation). Any other change needs a new id."""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("s7_v2", Path(__file__).resolve().parents[2] / "scripts" / "research" / "s7_v2.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.V2_CHANGES == {"line_from_major_high": True, "max_wick_pierce_atr": 0.5, "cluster_min_bars": 10}
+    live = load_live_config()
+    for strategies in (live.strategies, *(m.strategies for m in live.markets)):
+        by_id = {s.id: s for s in strategies}
+        v2 = by_id["s7_v2"]
+        assert dict(v2.params) == dict(by_id["s7_trend_break_fib"].params) | mod.V2_CHANGES
+        assert v2.version == "v1" and v2.enabled and v2.kind == "s7"
+
+
+def test_the_drawing_check_uses_s7_v2s_thresholds():
+    """The controller's thresholds are the ones S7 v2 pre-registered (nothing fitted for it)."""
+    live = load_live_config()
+    v2 = next(s for s in live.strategies if s.id == "s7_v2").params
+    c = live.s7_drawing_check
+    assert c.enabled and c.max_wick_pierce_atr == v2["max_wick_pierce_atr"] and c.cluster_min_bars == v2["cluster_min_bars"]
+    assert c.major_high_window_bars == s7_params(dict(v2))[1].lookback_bars

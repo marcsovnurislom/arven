@@ -219,6 +219,19 @@ def _num(x: float | None, spec: str) -> str:
     return "n/a" if x is None else format(x, spec)
 
 
+DRAWING_REASONS_EN = {"crooked": "crooked line (a wick pokes through it)", "not_from_major": "line not from the earlier major high / low",
+                      "clustered": "touches bunched together"}
+
+
+def format_drawing_check(reasons, lang: str = "en") -> str:
+    """The S7 drawing check line above a new S7 signal (``arven.engine.s7_check``): a mark, never a decision."""
+    if lang == "ru":
+        return ru.drawing_check(tuple(reasons))
+    if not reasons:
+        return "Drawing check: OK (line, anchor and touches as the owner draws them)."
+    return "Drawing check FAILED: " + "; ".join(DRAWING_REASONS_EN.get(r, r) for r in reasons) + ". Your call - the signal is recorded as usual."
+
+
 def format_conflict_note(opposite, same, mode: str, lang: str = "en") -> str | None:
     """The line put above a new-signal alert when another strategy's signal is active on the same market
     (``arven.live.conflicts``): opposite -> "do not enter" (``block``) or a warning (``note``); same side -> confirms."""

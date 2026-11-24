@@ -259,3 +259,129 @@ def test_conflict_mode_off_leaves_the_alerts_as_they_were(env):
                   telegram_enqueue=lambda con, sid, et, chat, text, now_ms: texts.append(text))
     assert len(texts) == 2 and not any(t.startswith(("DO NOT", "Confirms", "Contradicts")) for t in texts)
     assert not (app.data.data_dir / "paper" / "conflicts.jsonl").exists()
+
+
+class CountingFake(Fake):
+    """Counts replays; ``cancel_reason`` turns the closed outcome into a cancellation with that reason."""
+
+    def __init__(self, sid: str, times: list[int], cancel_reason: str | None = None):
+        super().__init__(sid, times)
+        self.resolved: list[int] = []
+        self.cancel_reason = cancel_reason
+
+    def resolve(self, ctx, s):
+        self.resolved.append(s.event_time_ms)
+        out = super().resolve(ctx, s)
+        if self.cancel_reason and out.state == "closed":
+            return LiveOutcome(s, (SignalUpdate(s.signal_id, s.event_time_ms + 30 * MIN, SignalUpdateKind.CANCELLED, f"reason={self.cancel_reason}"),),
+                               "cancelled")
+        return out
+
+
+def test_finished_signals_are_not_replayed_on_later_ticks(env):
+    """2026-11-24 (speed): a closed signal is replayed once per process; later ticks reuse its outcome, so the summary
+    is the same and only the still-open signal is replayed. The earliest still-needed time is handed to the strategy."""
+    from arven.live.base import resolve_from_key
+    from arven.live.service import _FINAL
+
+    app, fcfg, config_dir = env
+    now = from_ms(LAST_1M + MIN + 30_000)
+    through = (LAST_1M + MIN) // (15 * MIN) * (15 * MIN)
+    fwd = T0 + 3 * DAY
+    a = CountingFake("fake_c", [fwd + 15 * MIN, through - 60 * MIN, through])
+    seen_from: list[int] = []
+    orig_scan = a.scan
+    a.scan = lambda ctx, after, thr, stored: seen_from.append(ctx.cache[resolve_from_key("fake_c")]) or orig_scan(ctx, after, thr, stored)
+    _FINAL.clear()
+    first = run_live_tick(app, fcfg, LiveConfig(), config_dir, now=now, downloader=_downloader(app), strategies=[a])
+    assert sorted(a.resolved) == a.times
+    a.resolved.clear()
+    second = run_live_tick(app, fcfg, LiveConfig(), config_dir, now=now, downloader=_downloader(app), strategies=[a])
+    assert a.resolved == [through]  # the two closed ones come from the cache
+    assert seen_from == [fwd - 1, through]  # first tick: everything; then only the open signal's time (= the cursor)
+    assert first.summary["strategies"] == second.summary["strategies"] and first.summary["trades"] == second.summary["trades"]
+    assert second.strategies["fake_c"].new_updates == 0 and len(read_updates(app.data.data_dir / "signals", "fake_c")) == 2
+    _FINAL.clear()
+
+
+def test_a_cancellation_for_missing_data_is_replayed_again(env):
+    """A gap filled later may turn "cancelled: no data" into a trade, so that outcome is never cached; other
+    cancellations are final."""
+    from arven.live.service import _FINAL
+
+    app, fcfg, config_dir = env
+    now = from_ms(LAST_1M + MIN + 30_000)
+    t1 = T0 + 3 * DAY + 15 * MIN
+    for reason, again in (("no_data", [t1]), ("expired", [])):
+        _FINAL.clear()
+        a = CountingFake(f"fake_{reason}", [t1], cancel_reason=reason)
+        run_live_tick(app, fcfg, LiveConfig(), config_dir, now=now, downloader=_downloader(app), strategies=[a])
+        a.resolved.clear()
+        run_live_tick(app, fcfg, LiveConfig(), config_dir, now=now, downloader=_downloader(app), strategies=[a])
+        assert a.resolved == again
+    _FINAL.clear()
+
+
+class CheckedFake(Fake):
+    """A fake S7: every signal at an odd 15m slot fails the drawing check ("crooked"); ``boom`` makes the check raise."""
+
+    def __init__(self, sid, times, boom=False):
+        super().__init__(sid, times)
+        self.boom, self.checked = boom, []
+
+    def drawing_check(self, ctx, s, p):
+        from arven.engine.s7_check import DrawingCheck
+
+        self.checked.append(s.event_time_ms)
+        if self.boom:
+            raise ValueError("bad setup")
+        return DrawingCheck(crooked=(s.event_time_ms // (15 * MIN)) % 2 == 1, not_from_major=False, clustered=False)
+
+
+def test_s7_drawing_check_is_recorded_once_shown_in_the_alert_and_summarised(env):
+    from arven.live.service import CHECKS_FILE, read_drawing_checks
+
+    app, fcfg, config_dir = env
+    now = from_ms(LAST_1M + MIN + 30_000)
+    through = (LAST_1M + MIN) // (15 * MIN) * (15 * MIN)
+    fwd = T0 + 3 * DAY
+    old, bad, good = fwd + 15 * MIN, through - 15 * MIN, through  # bad: odd slot -> crooked
+    assert (bad // (15 * MIN)) % 2 == 1 and (good // (15 * MIN)) % 2 == 0
+    live = LiveConfig(alert_recency_hours=2, conflict_mode="off", s7_drawing_check={"enabled": False})
+    a = CheckedFake("s7_fake", [old])
+    run_live_tick(app, fcfg, live, config_dir, now=now, downloader=_downloader(app), strategies=[a])  # before the check existed
+    path = app.data.data_dir / "paper" / CHECKS_FILE
+    assert not path.exists() and a.checked == []
+    (app.data.data_dir / "paper" / "strategies_cursor.json").unlink()  # let the later signals be found as new
+
+    live = LiveConfig(alert_recency_hours=2, conflict_mode="off", s7_drawing_check={"evidence_from": from_ms(old + DAY).date().isoformat()})
+    a = CheckedFake("s7_fake", [old, bad, good])
+    texts: dict[str, str] = {}
+    out = run_live_tick(app, fcfg, live, config_dir, now=now, downloader=_downloader(app), chat_ids=frozenset({"1"}), strategies=[a],
+                        telegram_enqueue=lambda con, sid, et, chat, text, now_ms: texts.__setitem__(sid, text) if et == "new_signal" else None)
+    recs = read_drawing_checks(path)
+    by_time = {r["time_ms"]: r for r in recs.values()}
+    assert sorted(by_time) == [old, bad, good] and sorted(a.checked) == [old, bad, good]
+    assert by_time[old]["backfill"] and not by_time[bad]["backfill"] and not by_time[good]["backfill"]
+    assert by_time[bad]["passed"] is False and by_time[bad]["reasons"] == ["crooked"] and by_time[good]["passed"] is True
+    assert texts[by_time[bad]["signal_id"]].startswith("Drawing check FAILED: crooked line")
+    assert texts[by_time[good]["signal_id"]].startswith("Drawing check: OK")
+    dc = out.summary["drawing_check"]["strategies"]["s7_fake"]
+    assert dc["failed"]["signals"] == 1 and dc["passed"]["signals"] == 1 and dc["before_failed"]["signals"] == 1  # old (odd slot) = before evidence_from
+
+    a.checked.clear()
+    run_live_tick(app, fcfg, live, config_dir, now=now, downloader=_downloader(app), strategies=[a])
+    assert a.checked == [] and len(path.read_text(encoding="utf-8").splitlines()) == 3  # each signal checked once
+
+
+def test_a_failing_drawing_check_never_stops_the_tick_or_the_signal(env):
+    app, fcfg, config_dir = env
+    now = from_ms(LAST_1M + MIN + 30_000)
+    through = (LAST_1M + MIN) // (15 * MIN) * (15 * MIN)
+    a = CheckedFake("s7_boom", [through], boom=True)
+    texts: list[str] = []
+    out = run_live_tick(app, fcfg, LiveConfig(alert_recency_hours=2, conflict_mode="off"), config_dir, now=now, downloader=_downloader(app),
+                        chat_ids=frozenset({"1"}), strategies=[a], telegram_enqueue=lambda con, sid, et, chat, text, now_ms: texts.append(text))
+    assert out.status == "ok" and len(out.check_errors) == 1 and "bad setup" in out.check_errors[0]
+    assert len(texts) == 1 and not texts[0].startswith("Drawing check")
+    assert len(read_signals(app.data.data_dir / "signals", "s7_boom")) == 1

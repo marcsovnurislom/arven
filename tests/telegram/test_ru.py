@@ -189,3 +189,13 @@ def test_conflict_note_in_russian():
     assert format_conflict_note([o], [], "note", "ru").startswith("Противоречит активному сигналу")
     assert format_conflict_note([], [o], "block", "ru").startswith("Подтверждает: S7 4h (4h, ЛОНГ")
     assert format_conflict_note([o], [], "off", "ru") is None and format_conflict_note([], [], "block", "ru") is None
+
+
+def test_s7_drawing_check_line_in_russian_and_english():
+    from arven.telegram.messages import format_drawing_check
+
+    assert format_drawing_check((), "ru").startswith("Проверка рисунка: ✓")
+    t = format_drawing_check(("crooked", "clustered"), "ru")
+    assert t.startswith("Проверка рисунка: ✗ кривая линия") and "касания в кучке" in t and "сигнал записан как обычно" in t
+    assert format_drawing_check(("not_from_major",), "en") == ("Drawing check FAILED: line not from the earlier major high / low. "
+                                                              "Your call - the signal is recorded as usual.")

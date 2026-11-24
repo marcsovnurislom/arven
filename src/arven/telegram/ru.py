@@ -244,6 +244,16 @@ def weekly_block(sid: str, grade: str, week_closed: int, week_r: float, since: s
             f"  оценка: {VERDICT.get(verdict, verdict)}")
 
 
+DRAWING_REASONS = {"crooked": "кривая линия (тень пробивает линию)", "not_from_major": "линия не от раннего главного максимума / минимума",
+                   "clustered": "касания в кучке"}
+
+
+def drawing_check(reasons: tuple[str, ...]) -> str:
+    if not reasons:
+        return "Проверка рисунка: ✓ (линия, начало и касания - как вы рисуете)."
+    return "Проверка рисунка: ✗ " + "; ".join(DRAWING_REASONS.get(r, r) for r in reasons) + ". Решение за вами - сигнал записан как обычно."
+
+
 def conflict_note(opposite, same, mode: str) -> str:
     side = {1: "ЛОНГ", -1: "ШОРТ"}
     item = lambda t: f"{t[0]} ({t[1]}, {side[t[2]]} с {from_ms(t[3]).strftime('%d.%m %H:%M UTC')})"  # noqa: E731
