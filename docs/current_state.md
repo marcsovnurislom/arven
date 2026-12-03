@@ -1,5 +1,73 @@
 # ARVEN — Current state
 
+## S7-U built (trend-filtered S7), owner-approved; awaiting commit + register + live enable (2026-12-03)
+
+Analysis of S7 only (owner: "why these results, find the errors, build one unified strategy"). Findings, from
+`data/markets/*/paper` (live forward, 11 markets) and `data/s7_study` + `data/parquet` (BTC, ADX(14)/EMA50 recomputed;
+the live DB was locked by the running signal process, so the clean ADX cut is BTC dev+val only):
+- **The entry, not the exit, is the problem** (restates 2026-11-25): every exit/management/meta study is NOT SUPPORTED
+  because the post-entry path is a coin flip. So S7 work must change *which* trades are taken, not how they are exited.
+- **Methodology error found:** the live S7 was built on 15m only because 1h/4h missed the >=100-trade floor in the §10
+  selection; 1h had the higher per-setup R (+3.00 vs +0.45 R/100). The project optimised trade count, not edge.
+- **By timeframe (live forward, mean R):** 15m base -0.210, v2 -0.054, 30m +0.030, 1h -0.192, fit_a -0.013 (68% win).
+  The v2 drawing rules cut the 15m loss ~4x; 30m the only net-positive TF; fit_a's earlier +5.5 R/81% (26 trades)
+  regressed to ~0 as trades accrued.
+- **4h-trend gate on 1h is the one consistent signal** (same on dev AND validation, BTC): aligned +0.68/+0.63 R vs
+  against -0.14/-0.06. It does NOT carry to 15m (there counter-trend is no worse). ADX 20-25 band looked good on seen
+  data (exploratory). Samples tiny (n 3-10), BTC only — direction confirmed, edge not demonstrated.
+- **Result: `docs/strategy_s7_unified.md`** — pre-registration of **S7-U** (`s7_u`): live S7 `s7_v2` rules on **1h**,
+  take only trades aligned with the 4h EMA50 trend, else NO_TRADE. One frozen config + 3 reported-only secondary
+  variants (30m; ADX 20-30 gate; Fit-A exit). Success rule fixed: >=60 closed trades, total R>0 net CFD, mean R above
+  the random-entry control's 95th pct, survives spread x4. Evaluation period: go-forward paper from registration
+  (binding) + one-shot 2025-01..2026-07 slice if `evaluations.log` confirms it is clean.
+- **Owner approved; code written (2026-12-03):** the gate is one shared pure object `arven.engine.s7_trend.TrendGate`
+  (4h close vs EMA50, closed bars only), used by the live `S7Strategy` when a config has `trend_ema` (else behaviour
+  unchanged - every existing S7 variant is untouched) and by the research export's `keep` (CLAUDE.md rule 8). `s7_u`
+  added to `config/live.yaml` (BTC + the `&market_strategies` anchor, all markets): 1h, v2 drawing, `trend_ema: 50`.
+  Frozen eval `scripts/research/s7_unified.py` (baseline + V-TF30 + V-ADX; `--register` logs sha256+commit;
+  `--verdict` applies §5). Tests `tests/unit/test_s7_trend.py` (7: direction, flat, incomplete bars, **no-look-ahead
+  leakage**, s7_v2 parity) green; full suite 2594 passed, 13 skipped. **Still to do (owner/user):** commit, then
+  `python scripts/research/s7_unified.py --register` (logs the frozen sha256 before any run), then the live loop picks
+  up `s7_u` and the binding go-forward record starts. Not committed (no-auto-commit).
+
+## Stage 3 exits: target chosen by market state - NOT SUPPORTED; S7 entries move like a coin flip (2026-11-25)
+
+Owner: "the TP ladder and stops seem wrong; when to wait for a big TP, when to fix small by steps". Earlier exit work
+(S7 managements, S4 breakeven / fixed targets, S7-Fit grid) was not repeated. New: the exit chosen by the state at the
+fill ("strong trend" = ADX(14) > 25 and the 4h trend with the trade, else "other"), scored on mean R. Pre-registered in
+`scripts/research/exits_by_regime.py` (sha256 in `data/research/exits_by_regime_prereg.log` before the run), run once on
+the `data/s7_fit` path files (live detectors 15m/30m/1h v1_fvg + 15m v2_fvg, entry E1, stop S2, 9 markets, costs, 7-day
+time exit). Exits: one target at 0.5/1/1.5/2/3/4 R or thirds at 1/2/3 R.
+- Chosen on development: strong trend -> 4 R, other -> 2 R (A); one exit for all -> 2 R (B).
+- Validation (deciding) 2 784 trades: A -0.073 R, B -0.072 R, A-B -0.001 (CI [-0.022, +0.021]) -> **NOT SUPPORTED**.
+  New data 649: A -0.060, B -0.011 (A worse).
+- Every exit is negative in validation (-0.065 ... -0.088 R) and they differ by less than the noise.
+- Key reading: share of trades reaching +1 / +2 / +3 R before the stop = 50 / 33 / 22 % (dev), 48-51 / 32 / 21-23 %
+  (val), in both states. A random walk gives 1/(1+k) = 50 / 33 / 25 %. After an S7 entry the price behaves like a coin
+  flip; then every target has expected R about 0 before costs and negative after, so no TP ladder, stop or "big vs small
+  target" rule can make it positive. The problem is the entry, not the exit. Nothing changed in live.
+- Result: `data/research/exits_by_regime.json`, `exits_by_regime_eval.log`.
+
+## Stage 2 meta-strategy: strategy rotation M30 - NOT SUPPORTED (2026-11-25)
+
+Owner: "one universal strategy from all strategies". Before building, the earlier attempts were reread: condition filters
+(docs/signal_patterns.md), ML veto filter (docs/ml_signal_filter.md), agreement between strategies (forward: not
+supported), daily-trend S7 filter (s7_v3), and S7-Fit A (already a pooled, fitted S7 rule - live). The one untested idea:
+**rotation** - take a strategy's signal only while its own last 30 closed trades (all markets, exit before the entry)
+have mean R > 0. Pre-registered in `scripts/research/meta_rotation.py` (sha256 logged in
+`data/research/meta_rotation_prereg.log` before the run; not committed at that time), run once:
+- history validation (deciding; S7 6 variants x 10 markets): all 1 573 trades -0.175 R; taken 364, **-0.093 R**
+  (CI [-0.22, +0.04]); random selection of the same count per strategy, 95th pct -0.029 -> fails.
+- history development (info): all -0.089, taken 1 169 -0.052 (control p95 -0.038).
+- live forward 2026-07-01 -> 11-25 (not clean - forward totals were seen before): all 3 758 -0.052 R; taken 1 229
+  +0.066 R (CI [-0.01, +0.14]), almost all from S6's run since 2026-10-28.
+Verdict **NOT SUPPORTED** (`data/research/meta_rotation.json`, `meta_rotation_eval.log`); no other window tried, nothing
+wired into live. Reading: a selection layer cannot create an edge that none of the underlying strategies has on
+history; the next useful work is on exits (stage 3) or on new entry ideas, not on more filters.
+Forward per strategy (12 markets, 2026-07-01 -> 11-25, net R): S6 2 448 / -41.1 (since 10-28: 395 / +209.3), S5 349 /
+-13.3, S4 110 / -40.1, S7 15m 281 / -67.4, S7 v2 219 / -16.6, S7-SMC 107 / -15.9, S7 30m 118 / +2.8, S7 1h 78 / -11.7,
+S7-Fit A 26 / +5.5 (81 % win), all 3 758 / -195.8 R.
+
 ## No black windows, faster passes, conflict rule measured (2026-11-24)
 
 Owner: "black windows pop up like a virus", "signals got fewer, updates used to take 15 s, now 10-16 min",

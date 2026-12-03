@@ -33,6 +33,7 @@ from arven.engine.grading import Grade
 from arven.engine.signal import EngineSignal, SignalVersions, TPLevel
 from arven.engine.signal_events import SignalUpdate, SignalUpdateKind
 from arven.engine.s7_check import DrawingCheck, DrawingCheckParams, check_drawing
+from arven.engine.s7_trend import TrendGate
 from arven.engine.strategy_crowded_shorts import CrowdedShortsBlock, CrowdedShortsParams, blocks, signal_mask
 from arven.engine.strategy_s7 import S7Params, S7Setup, detect_setups
 from arven.engine.strategy_s7 import atr as s7_atr
@@ -93,6 +94,9 @@ S7_TRADE_KEYS = {"entry", "stop", "breakeven_after_tp1", "min_tp1_r", "managemen
 # setup filter (live only, 2026-10-22): keep a setup only if at least this many *different* SMC zone types overlap its
 # entry zone at the arming close - the rule pre-registered and checked once on BTC in scripts/research/s7_smc_btc.py
 S7_FILTER_KEYS = {"min_smc_types"}
+# setup filter (2026-12-03, S7-U, docs/strategy_s7_unified.md): keep a setup only if its side agrees with the 4h trend
+# (the last closed 4h bar's close vs its EMA(trend_ema)). Absent => no gate (every existing S7 variant is unchanged).
+S7_TREND_KEYS = {"trend_ema"}
 SMC_KINDS = ("fvg", "ifvg", "order_block")
 
 
@@ -103,7 +107,7 @@ def smc_types(s: S7Setup) -> int:
 
 def s7_params(params: dict[str, Any]) -> tuple[str, S7Params, S7TradeParams]:
     """The study's configuration dict (``scripts/s7_study.py`` ``split``) -> detector and trade parameters."""
-    unknown = set(params) - S7_DETECTOR_KEYS - S7_TRADE_KEYS - S7_FILTER_KEYS - {"tf", "impulse"}
+    unknown = set(params) - S7_DETECTOR_KEYS - S7_TRADE_KEYS - S7_FILTER_KEYS - S7_TREND_KEYS - {"tf", "impulse"}
     if unknown:
         raise ValueError(f"unknown S7 params: {sorted(unknown)}")
     if params.get("min_smc_types", 0) not in (0, 1, 2, 3):
@@ -129,6 +133,7 @@ class S7Strategy:
         self.params_hash = cfg.params_hash()
         self.tf, self.p, self.tp = s7_params(cfg.params)
         self.min_smc_types = int(cfg.params.get("min_smc_types", 0))
+        self.trend_ema = int(cfg.params["trend_ema"]) if cfg.params.get("trend_ema") else None  # S7-U 4h-trend gate
 
     def _state(self, ctx: LiveContext, full: bool = False) -> dict[str, Any]:
         """Setups since the forward start (or, unless ``full``, since the earliest decision time the tick still needs -
@@ -152,6 +157,10 @@ class S7Strategy:
             found = detect_setups(b.open, b.high, b.low, b.close, self.p, volume=b.volume)
             setups = [s for s in found if ctx.window.start_ms <= int(close_ms[s.arm_index]) <= ctx.through_ms
                       and smc_types(s) >= self.min_smc_types]
+            if self.trend_ema is not None:  # S7-U: keep only setups whose side agrees with the 4h trend (same gate as S7-Fit)
+                h4 = ctx.bars[Timeframe.H4]
+                gate = TrendGate(h4.open_time_ms, h4.close, h4.complete, Timeframe.H4.ms, self.trend_ema)
+                setups = [s for s in setups if gate.aligned(s.side, int(close_ms[s.arm_index]))]
             higher = S7_HIGHER[self.tf]
             sim = make_context(S7Bars.from_series(b), S7Bars.from_series(ctx.bars[S7_LOWER[self.tf]]), ctx.market, ctx.costs, self.p, self.tp,
                                higher=None if higher is None else S7Bars.from_series(ctx.bars[higher]), calendar=ctx.app.session_calendar())

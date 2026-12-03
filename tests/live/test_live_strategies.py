@@ -17,7 +17,7 @@ from arven.live.strategies import natural_key, s7_outcome, s7_params
 def test_repo_live_config_is_valid_and_every_kind_is_registered():
     live = load_live_config()
     assert [s.id for s in live.strategies] == ["s4_impulse_retest", "s5_squeeze_breakout", "s6_trend_pullback", "s7_trend_break_fib", "s7_smc",
-                                               "s7_1h", "s7_4h", "s7_30m", "s7_1d", "s7_fit_a", "s7_v2", "crowded_shorts"]
+                                               "s7_1h", "s7_4h", "s7_30m", "s7_1d", "s7_fit_a", "s7_v2", "s7_u", "crowded_shorts"]
     assert all(s.kind in KINDS for s in live.strategies)
     # the 30m / 1d variants are the live S7 with only tf changed (YAML merge key), so the 15m strategy stays the reference
     base = dict(live.strategies[3].params)
