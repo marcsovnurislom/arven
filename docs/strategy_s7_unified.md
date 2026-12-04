@@ -179,3 +179,19 @@ same fitting the original S7 was caught by).
 | Date | Change | Result | Kept? |
 |---|---|---|---|
 | 2026-12-03 | S7-U pre-registered: 1h, `s7_v2` drawing rules, 4h-EMA50 trend gate; success rule §5; period §6; 3 secondary variants §4 | nothing run | pending owner approval |
+| 2026-12-04 | Amendment A1 (§11): forward counts only setups armed at/after 2026-12-03T15:44:45Z; script re-registered | nothing evaluated | yes (owner-approved) |
+
+## 11. Amendment A1 (2026-12-04, owner-approved) — forward start cutoff
+
+**What happened.** On its first tick after the restart (2026-12-03 15:54 UTC) the live loop back-filled `s7_u` over
+the whole live-forward history it holds: **63 signals on 12 markets, armed 2026-07-01 02:00 .. 2026-12-02 15:00 UTC,
+none after registration.** That period was read while designing S7-U (§2, TF/ADX cut), so counting it would test the
+hypothesis on the data that produced it. The frozen script's `verdict()` pooled the whole `forward` period and so did
+**not** enforce §6 "every closed trade from that moment".
+
+**Fix (no rule, parameter or success criterion changed).** `scripts/research/s7_unified.py` gains
+`REGISTERED_MS = 1796312685000` (2026-12-03T15:44:45Z, the first registration time) and, on the `forward` period,
+counts only trades with `arm_time_ms >= REGISTERED_MS`. Development/validation are unaffected. The 63 back-filled
+signals stay stored (web, history) but never enter the verdict. Nothing had been evaluated before the fix
+(`evaluations.log` has no `s7_u` line). The amended script is re-registered (new sha256 + commit) in
+`data/research/s7_unified_prereg.log`; the first registration line stays as history.

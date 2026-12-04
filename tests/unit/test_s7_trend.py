@@ -83,3 +83,19 @@ def test_s7u_is_s7v2_drawing_plus_tf_and_gate():
     assert u_trade == v2_trade  # same entry E3, stop S1, TP ladder, no breakeven
     assert u_tf == "1h" and v2_tf == "15m"  # the only pattern difference
     assert u.get("trend_ema") == 50 and "trend_ema" not in v2  # the one new ingredient, off for v2
+
+
+def test_forward_counts_only_setups_armed_after_registration():
+    """Amendment A1: back-filled forward trades armed before registration never enter the verdict."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / "research" / "s7_unified.py"
+    spec = importlib.util.spec_from_file_location("s7_unified", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    reg = mod.REGISTERED_MS
+    assert reg == 1796312685000  # 2026-12-03T15:44:45Z, the first registration
+    trades = [{"arm_time_ms": reg - 1, "net_r": 5.0}, {"arm_time_ms": reg, "net_r": -1.0}, {"arm_time_ms": reg + 1, "net_r": 2.0}]
+    assert mod.counted(trades, "forward") == [-1.0, 2.0]
+    assert mod.counted(trades, "development") == [5.0, -1.0, 2.0]

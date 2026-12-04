@@ -1,5 +1,19 @@
 # ARVEN — Current state
 
+## S7-U forward cutoff - amendment A1, re-registered (2026-12-04)
+
+- S7-U committed (9af74c2), registered 2026-12-03T15:44:45Z, enabled live; the first tick after the restart passed
+  (804 ok ticks, no errors in live_process.log).
+- That first tick back-filled **63 `s7_u` signals armed 2026-07-01..2026-12-02** (already-read data); none after
+  registration yet. The frozen `verdict()` would have counted them, against spec §6.
+- Fix (owner-approved, spec §11): `scripts/research/s7_unified.py` counts on `forward` only trades with
+  `arm_time_ms >= REGISTERED_MS` (2026-12-03T15:44:45Z); test
+  `tests/unit/test_s7_trend.py::test_forward_counts_only_setups_armed_after_registration`. Script re-registered
+  (second line of `data/research/s7_unified_prereg.log`). Nothing was evaluated before the fix.
+- Seen on the same check, not acted on: disk C: 98 % full (6 GB free; maintenance failed 2026-12-04 01:03 UTC with
+  ENOSPC); Telegram refused the 63-signal back-fill batch as "message is too long"; 3 transient BTC data-refresh
+  failures via the proxy.
+
 ## S7-U built (trend-filtered S7), owner-approved; awaiting commit + register + live enable (2026-12-03)
 
 Analysis of S7 only (owner: "why these results, find the errors, build one unified strategy"). Findings, from

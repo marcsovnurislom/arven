@@ -23,7 +23,8 @@ SUCCESS RULE (fixed now; docs/strategy_s7_unified.md §5), on the evaluation per
   Otherwise NOT SUPPORTED. No parameter is changed after seeing the result; a new idea gets a new id and a new spec.
 
 EVALUATION PERIOD (docs/strategy_s7_unified.md §6):
-  - primary, binding: go-forward paper from the registration date (the live loop records s7_u from its start);
+  - primary, binding: go-forward paper from the registration date - only setups armed at/after REGISTERED_MS count
+    (amendment A1, 2026-12-04: the live loop back-filled s7_u from 2026-07-01, a period already read; excluded);
   - secondary, one-shot: 2025-01-01..2026-07-01 IF data/s7_study/evaluations.log confirms it was never read for S7
     selection (otherwise not used). The sealed final test is never touched (CLAUDE.md rule 3).
 
@@ -59,6 +60,10 @@ PREREG_LOG = Path("data/research/s7_unified_prereg.log")
 EVAL_LOG = Path("data/s7_study/evaluations.log")
 RESULT = Path("data/research/s7_unified.json")
 MIN_TRADES = 60  # §5(1)
+# Amendment A1 (2026-12-04, docs/strategy_s7_unified.md §11): the binding forward counts only setups ARMED at or after
+# the first registration (2026-12-03T15:44:45Z). 2026-07-01..registration was read while designing S7-U (TF/ADX cut),
+# so it is excluded; the live loop back-filled 63 s7_u signals there on its first tick - they stay stored, never counted.
+REGISTERED_MS = 1796312685000  # 2026-12-03T15:44:45Z
 ADX_BAND = (20.0, 30.0)  # §4 V-ADX, exploratory
 
 # model id -> (config id in live.yaml, extra setup filter besides the 4h-trend gate)
@@ -122,12 +127,19 @@ def run(instrument: str, periods: list[str], models: list[str]) -> None:
     index_path.write_text(json.dumps(index, indent=1), encoding="utf-8")
 
 
+def counted(trades: list[dict], period: str) -> list[float]:
+    """Net R of the trades that count: on ``forward`` only those armed at/after registration (amendment A1)."""
+    if period != "forward":
+        return [t["net_r"] for t in trades]
+    return [t["net_r"] for t in trades if t["arm_time_ms"] >= REGISTERED_MS]
+
+
 def pooled(period: str, markets: list[str], model: str) -> list[float]:
     rs: list[float] = []
     for inst in markets:
         f = out_dir(inst) / f"trades_{model}_{period}.json"
         if f.exists():
-            rs += [t["net_r"] for t in json.loads(f.read_text(encoding="utf-8"))["trades"]]
+            rs += counted(json.loads(f.read_text(encoding="utf-8"))["trades"], period)
     return rs
 
 
