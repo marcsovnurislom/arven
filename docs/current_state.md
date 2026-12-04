@@ -1,5 +1,17 @@
 # ARVEN — Current state
 
+## S1-S3 retired, disk freed (2026-12-04, owner)
+
+- `config/live.yaml`: `run_legacy_paper: false` (BTC and gold) - the hourly Stage 8 S1-S3 paper run no longer runs;
+  live restarted (new process 2026-12-04 07:42 UTC).
+- Deleted: S1-S3 paper-run dirs (`data/paper/*-b5abd36a`, `data/markets/XAUUSD*/paper/*-b5abd36a`) and S1-S3
+  backtest dirs (`data/backtests/*-b5abd36a`, `baselines-*`). Kept the audit trail: `data/backtests/runs.jsonl`,
+  `sealed_test_log.jsonl`, `data/paper/runs.jsonl` and the S4-S7 files in `data/paper`.
+- Deleted backups: 5 incomplete `*.zip.part` (failed for lack of space) and the full zips before 2026-12-02; kept
+  2026-12-02 and 2026-12-03. Disk C: free 9.3 GB -> 31 GB.
+- `maintenance.backup_keep: 7 -> 2` (~4.3 GB per backup incl. the 7.7 GB DuckDB; 7 refilled ~30 GB) - takes effect
+  on the next live restart.
+
 ## S7-U forward cutoff - amendment A1, re-registered (2026-12-04)
 
 - S7-U committed (9af74c2), registered 2026-12-03T15:44:45Z, enabled live; the first tick after the restart passed

@@ -10,7 +10,7 @@ data_refresh_cooldown_seconds: 300   # a market whose refresh failed is left out
 alert_recency_hours: 6        # signals found while catching up after downtime are stored but only alerted if this recent
 cost_profile: costs_cfd_justmarkets.yaml   # costs used to track every signal in R (broker CFD, spread only)
 include_open_interest: true   # REST-tail open interest every tick (Crowded Shorts needs oi_z)
-run_legacy_paper: true        # also run the Stage 8 hourly `paper run` here, so one process is the only DuckDB writer
+run_legacy_paper: false       # S1-S3 retired 2026-12-04 (owner); was: also run the Stage 8 hourly `paper run` here, so one process is the only DuckDB writer
 
 # A new signal opposite to another strategy's still-active signal on the same market: block = the Telegram alert says
 # "do not enter" (the signal is still recorded and tracked for its own statistics), note = only mentions it, off = nothing.
@@ -53,7 +53,7 @@ maintenance:
   hour_utc: 1                 # null = off
   backup: true
   backup_with_db: true        # also a consistent copy of the database (~260 MB zipped)
-  backup_keep: 7
+  backup_keep: 2                 # 2026-12-04 owner: ~4.3 GB per backup (incl. DuckDB), 7 filled the disk
   paper_keep_recent: 48       # null = keep every run directory
 
 # Each entry: id (signal-store folder; never reuse an id for different rules), kind (code in arven.live.registry),
@@ -252,7 +252,7 @@ markets:
     enabled: true               # on since 2026-10-21: history ingested and verified (docs/RESULTS_GOLD.md); paper forward check
     cost_profile: costs_cfd_justmarkets_xauusd.yaml
     include_open_interest: false
-    run_legacy_paper: true      # the hourly S1-S3 paper run for gold as well
+    run_legacy_paper: false     # S1-S3 retired 2026-12-04 (owner); was the hourly S1-S3 paper run for gold
     strategies: &market_strategies   # reused by every market added on 2026-10-27
       - id: s4_impulse_retest
         kind: s4_impulse_retest
