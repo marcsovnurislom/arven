@@ -171,6 +171,94 @@ def verdict() -> None:
     print(json.dumps(out, indent=1, default=float))
 
 
+TEST_MARKETS = HISTORY + ["XAGUSD", "EURUSD", "GBPUSD"]
+TEST_REASON = ("S7-U one-shot evaluation on the sealed test, pre-registered in docs/strategy_s7_unified.md (amendment A2, "
+               "owner's go 2026-12-04); baseline s7_u + reported variants, random control, cost stress")
+CONTROL_DRAWS = 200  # §7, seed 7 (scripts/s7_study.SEED)
+
+
+def _control_outs(trades: list[dict]) -> list:
+    """The exported trades as the minimal outcome objects ``s7_study.random_control`` reads (status, legs[0])."""
+    from types import SimpleNamespace as NS
+
+    outs = []
+    for t in trades:
+        risk = abs(t["entry"] - t["stop"])
+        ladder = tuple((x - t["entry"]) * t["side"] / risk for x in t["targets"])
+        outs.append(NS(status="trade", legs=[NS(entry_price=t["entry"], stop=t["stop"], ladder_r=ladder)]))
+    return outs
+
+
+def run_test(period: str = "test", markets: list[str] | None = None) -> None:
+    """Amendment A2: the ONE run on the sealed test (2025-01-01..2026-07-01). Every market's access is logged by the
+    split guard before its data is read. Per market: the baseline and the variants (base costs), the baseline under the
+    cost stress, and the baseline's random-entry control. Then §5 is applied to the pooled baseline. Never re-run."""
+    import s7_study
+
+    markets = markets or TEST_MARKETS
+    smoke = period != "test"  # a code check on already-seen data: no verdict, nothing logged
+    per_market: dict[str, dict] = {}
+    for inst in markets:
+        d = ex.Data(inst, period, sealed_reason=None if smoke else TEST_REASON)
+        if len(d.m) == 0:
+            per_market[inst] = {"note": "no data"}
+            print(f"{inst} {period}: no data", flush=True)
+            continue
+        d_out = out_dir(inst)
+        d_out.mkdir(parents=True, exist_ok=True)
+        rec: dict = {}
+        for model in VARIANTS:
+            cfg = config_for(model)
+            rec[model] = ex.export(d, inst, model, cfg, period, d_out, keep=keep_for(d, model, cfg))
+        cfg = config_for("s7_u")
+        rec["s7_u_stress"] = ex.export(d, inst, "s7_u", cfg, period, d_out, keep=keep_for(d, "s7_u", cfg), stress=True, tag="_stress")
+        trades = json.loads((d_out / f"trades_s7_u_{period}.json").read_text(encoding="utf-8"))["trades"]
+        rec["control"] = (s7_study.random_control(type("S", (), {"market": d.m, "app": d.app})(), _control_outs(trades), d.costs, CONTROL_DRAWS)
+                          if trades else None)
+        rec["stress_multiplier"] = d.costs.slippage.stress_multiplier
+        if rec["control"]:  # per-draw means (plain floats) for the pooled control
+            rec["control"] = {**rec["control"], "means": [float(x) for x in rec["control"]["means"]]}
+        per_market[inst] = {k: ({kk: vv for kk, vv in v.items() if kk != "account"} if isinstance(v, dict) and "trades" in v else v)
+                            for k, v in rec.items()}
+        print(f"{inst} {period}: s7_u {rec['s7_u']['trades']} trades {rec['s7_u']['total_r']:+.1f} R; stress {rec['s7_u_stress']['total_r']:+.1f} R",
+              flush=True)
+
+    def pool(model: str, tag: str = "") -> list[float]:
+        rs: list[float] = []
+        for inst in markets:
+            f = out_dir(inst) / f"trades_{model}_{period}{tag}.json"
+            if f.exists():
+                rs += [t["net_r"] for t in json.loads(f.read_text(encoding="utf-8"))["trades"]]
+        return rs
+
+    base, stress = pool("s7_u"), pool("s7_u", "_stress")
+    review = forward_review(base, min_closed=MIN_TRADES) | {"total_r": float(sum(base))}
+    # pooled control (§7): draw k of the pool = the trade-weighted mean of every market's draw k; then mean and p95
+    ctl = [(len(json.loads((out_dir(i) / f"trades_s7_u_{period}.json").read_text(encoding="utf-8"))["trades"]), np.array(m["control"]["means"]))
+           for i, m in per_market.items() if m.get("control")]
+    w = sum(n for n, _ in ctl)
+    pooled_draws = sum(n * np.where(np.isnan(a), np.nanmean(a), a) for n, a in ctl) / w if w else None
+    control = ({"draws": CONTROL_DRAWS, "seed": 7, "mean": float(pooled_draws.mean()), "p95": float(np.percentile(pooled_draws, 95))}
+               if w else None)
+    checks = {"1_min_trades": review["n"] >= MIN_TRADES, "2_total_r_positive": review["total_r"] > 0,
+              "3_mean_above_control_p95": bool(control and review["mean_r"] is not None and review["mean_r"] > control["p95"]),
+              "4_stress_total_positive": sum(stress) > 0}
+    verdict_str = "INCONCLUSIVE" if not checks["1_min_trades"] else ("SUPPORTED" if all(checks.values()) else "NOT SUPPORTED")
+    secondary = {m: (lambda r: forward_review(r, min_closed=MIN_TRADES) | {"total_r": float(sum(r))})(pool(m)) for m in ("s7_u_tf30", "s7_u_adx")}
+    out = {"period": "test (sealed) 2025-01-01..2026-07-01", "baseline": review, "stress_total_r": float(sum(stress)),
+           "control_pooled": control, "checks": checks, "verdict": verdict_str, "secondary": secondary, "per_market": per_market}
+    if smoke:
+        print(json.dumps({k: v for k, v in out.items() if k != "per_market"}, indent=1, default=float))
+        return
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
+    with EVAL_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(f"{datetime.now(UTC).isoformat()} s7_u SEALED TEST n={review['n']} mean={review['mean_r']} total_r={review['total_r']:.3f} "
+                 f"ci=[{review['ci_low']}, {review['ci_high']}] stress_total={sum(stress):.3f} control_p95={control and control['p95']} "
+                 f"verdict={verdict_str} commit={commit}\n")
+    Path("data/research/s7_unified_test.json").write_text(json.dumps(out, indent=1, default=float), encoding="utf-8")
+    print(json.dumps({k: v for k, v in out.items() if k != "per_market"}, indent=1, default=float))
+
+
 def register() -> None:
     """Freeze this script before any run: log its sha256 + the git commit to data/research/s7_unified_prereg.log."""
     digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -188,6 +276,10 @@ if __name__ == "__main__":
         register()
     elif args == ["--verdict"]:
         verdict()
+    elif args == ["--sealed-test"]:
+        run_test()
+    elif args[:1] == ["--smoke"]:  # code check on an already-seen period, e.g. --smoke validation BTCUSDT
+        run_test(args[1], args[2:] or ["BTCUSDT"])
     else:
         variant = None
         if "--variant" in args:

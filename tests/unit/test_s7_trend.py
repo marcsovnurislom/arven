@@ -99,3 +99,19 @@ def test_forward_counts_only_setups_armed_after_registration():
     trades = [{"arm_time_ms": reg - 1, "net_r": 5.0}, {"arm_time_ms": reg, "net_r": -1.0}, {"arm_time_ms": reg + 1, "net_r": 2.0}]
     assert mod.counted(trades, "forward") == [-1.0, 2.0]
     assert mod.counted(trades, "development") == [5.0, -1.0, 2.0]
+
+
+def test_control_outs_rebuild_the_tp_ladder_in_r():
+    """The sealed-test random control reads each exported trade's ladder back in R multiples."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / "research" / "s7_unified.py"
+    spec = importlib.util.spec_from_file_location("s7_unified_ctl", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    long_ = {"side": 1, "entry": 100.0, "stop": 98.0, "targets": [102.5, 105.0, 107.5]}
+    short = {"side": -1, "entry": 100.0, "stop": 104.0, "targets": [95.0, 90.0]}
+    a, b = mod._control_outs([long_, short])
+    assert a.status == "trade" and a.legs[0].ladder_r == (1.25, 2.5, 3.75)
+    assert b.legs[0].ladder_r == (1.25, 2.5) and b.legs[0].stop == 104.0

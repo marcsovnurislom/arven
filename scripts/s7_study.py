@@ -227,7 +227,7 @@ def random_control(study: Study, outs: list[S7Outcome], costs: CostsConfig, draw
         means.append(float(np.mean(rs)) if rs else math.nan)
     a = np.array(means)
     return {"draws": draws, "seed": SEED, "mean_of_means": float(np.nanmean(a)), "p05": float(np.nanpercentile(a, 5)),
-            "p50": float(np.nanpercentile(a, 50)), "p95": float(np.nanpercentile(a, 95))}
+            "p50": float(np.nanpercentile(a, 50)), "p95": float(np.nanpercentile(a, 95)), "means": means}
 
 
 def breakdowns(study: Study, cfg: dict[str, Any], outs: list[S7Outcome]) -> dict[str, Any]:

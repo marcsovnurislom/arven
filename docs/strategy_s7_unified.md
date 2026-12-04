@@ -180,6 +180,7 @@ same fitting the original S7 was caught by).
 |---|---|---|---|
 | 2026-12-03 | S7-U pre-registered: 1h, `s7_v2` drawing rules, 4h-EMA50 trend gate; success rule §5; period §6; 3 secondary variants §4 | nothing run | pending owner approval |
 | 2026-12-04 | Amendment A1 (§11): forward counts only setups armed at/after 2026-12-03T15:44:45Z; script re-registered | nothing evaluated | yes (owner-approved) |
+| 2026-12-04 | Amendment A2 (§12): the one-shot slice of §6 is the sealed test; owner opens it once for S7-U | see §12 / `data/research/s7_unified_test.json` | yes (owner-approved) |
 
 ## 11. Amendment A1 (2026-12-04, owner-approved) — forward start cutoff
 
@@ -195,3 +196,26 @@ counts only trades with `arm_time_ms >= REGISTERED_MS`. Development/validation a
 signals stay stored (web, history) but never enter the verdict. Nothing had been evaluated before the fix
 (`evaluations.log` has no `s7_u` line). The amended script is re-registered (new sha256 + commit) in
 `data/research/s7_unified_prereg.log`; the first registration line stays as history.
+
+## 12. Amendment A2 (2026-12-04, owner-approved) — the one-shot slice is the sealed test
+
+**Correction.** §6's "secondary, one-shot" slice 2025-01-01 -> 2026-07-01 **is** the project's sealed final test
+(`config/splits.yaml`, `sealed: true`); §6 also said the sealed test is not touched - a contradiction in this spec. The
+owner was told this and decided (2026-12-04) to open the sealed test **once** for S7-U (CLAUDE.md rule 3: as few
+times as possible, every access logged).
+
+**Clean check, before the run.** `data/s7_study/evaluations.log` (9 lines) has no S7 evaluation of 2025-01..2026-07;
+`data/backtests/sealed_test_log.jsonl` shows the sealed test opened only for Crowded Shorts (2026-10-11) and its
+displays. No S7 selection ever read it.
+
+**Run (frozen before access):** `scripts/research/s7_unified.py --sealed-test`, 12 markets (BTC, gold XAUUSD, ETH,
+SOL, XRP, BNB, DOGE, ADA, LINK, silver XAGUSD, EURUSD, GBPUSD; a market without history in the period is reported
+as "no data"). Each market's access is logged by the split guard before its data is read. Per market: `s7_u`,
+`s7_u_tf30`, `s7_u_adx` at the market's live cost profile (BTC: CFD JustMarkets; gold/silver/forex: CFD spread;
+other crypto: Binance taker - the same profiles as the forward); `s7_u` again with slippage x the profile's
+`stress_multiplier` (x4 on CFD profiles, x2 on the Binance profile); and the §7 random-entry control (200 draws,
+seed 7) on `s7_u`'s trades. Pooled: §5 exactly - (1) n >= 60 else INCONCLUSIVE, (2) total net R > 0, (3) mean net R
+> the pooled control's 95th percentile (draw k of the pool = trade-weighted mean of every market's draw k), (4) total
+net R under the stress > 0. Logged to `evaluations.log`; result in `data/research/s7_unified_test.json`. The code
+path was smoke-checked on BTC validation (already seen) before the access. **Never re-run**; the go-forward paper
+(§6, A1) continues regardless of the result.

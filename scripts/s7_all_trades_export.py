@@ -64,11 +64,16 @@ def models() -> dict[str, dict[str, Any]]:
 class Data:
     """1m market + bars for one market and period (no feature cache needed)."""
 
-    def __init__(self, instrument: str, period: str) -> None:
+    def __init__(self, instrument: str, period: str, sealed_reason: str | None = None) -> None:
+        """``period="test"`` (the sealed test) only with a ``sealed_reason``: the guard logs the access before any data is
+        read. This script's own CLI never asks for it; only a pre-registered evaluation does (S7-U, amendment A2)."""
         self.app = load_config(instrument=None if instrument == "BTCUSDT" else instrument)
         guard = make_guard(self.app)
-        pk = PERIODS[period]
-        self.window = guard.resolve(pk, end_ms=latest_forward_window_end_ms(self.app)) if pk == BacktestPeriod.FORWARD else guard.resolve(pk)
+        if period == "test":
+            self.window = guard.resolve(BacktestPeriod.TEST, allow_sealed=True, reason=sealed_reason)
+        else:
+            pk = PERIODS[period]
+            self.window = guard.resolve(pk, end_ms=latest_forward_window_end_ms(self.app)) if pk == BacktestPeriod.FORWARD else guard.resolve(pk)
         con = open_readonly(self.app.data.database_path)
         try:
             b = load_1m_bars(con, self.app.market.symbol, self.window)
@@ -92,8 +97,9 @@ class Data:
 
 
 def export(d: Data, instrument: str, model: str, cfg: dict[str, Any], period: str, out_dir: Path,
-           keep: Any = None) -> dict[str, Any]:
-    """``keep(setup, arm_close_ms) -> bool``: an extra setup filter applied before the simulator (S7 v3's trend filter)."""
+           keep: Any = None, stress: bool = False, tag: str = "") -> dict[str, Any]:
+    """``keep(setup, arm_close_ms) -> bool``: an extra setup filter applied before the simulator (S7 v3's trend filter).
+    ``stress``: slippage x the costs' ``stress_multiplier``; ``tag`` is appended to the output file name."""
     tf, p, tp = s7_params(cfg)
     need = int(cfg.get("min_smc_types", 0))
     b = d.bars[S7_TFS[tf]]
@@ -105,7 +111,8 @@ def export(d: Data, instrument: str, model: str, cfg: dict[str, Any], period: st
               and (keep is None or keep(s, int(close_ms[s.arm_index])))]
     higher = S7_HIGHER[tf]
     ctx = sim.make_context(sim.S7Bars.from_series(b), sim.S7Bars.from_series(d.bars[S7_LOWER[tf]]), d.m, d.costs, p, tp,
-                           higher=None if higher is None else sim.S7Bars.from_series(d.bars[higher]), calendar=d.app.session_calendar())
+                           higher=None if higher is None else sim.S7Bars.from_series(d.bars[higher]), stress=stress,
+                           calendar=d.app.session_calendar())
     outs = sorted((o for o in sim.run_setups(ctx, setups) if o.status == "trade"), key=lambda o: o.entry_time_ms)
     rules = AccountRules() if instrument == "BTCUSDT" else AccountRules(min_lot=1e-6, lot_step=1e-6)
     steps = replay_account([TradeForAccount(sum(lg.weight * abs(lg.entry_price - lg.stop) for lg in o.legs), o.net_r) for o in outs], rules)
@@ -144,7 +151,7 @@ def export(d: Data, instrument: str, model: str, cfg: dict[str, Any], period: st
                "account_rules": {"start_equity": rules.start_equity, "risk_fraction": rules.risk_fraction, "min_lot": rules.min_lot,
                                  "lot_step": rules.lot_step, "max_loss_fraction": rules.max_loss_fraction},
                "summary": summary, "trades": trades}
-    (out_dir / f"trades_{model}_{period}.json").write_text(json.dumps(payload), encoding="utf-8")
+    (out_dir / f"trades_{model}_{period}{tag}.json").write_text(json.dumps(payload), encoding="utf-8")
     return summary
 
 
