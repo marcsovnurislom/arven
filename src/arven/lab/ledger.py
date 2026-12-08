@@ -47,5 +47,12 @@ class Ledger:
         """id -> its registration event (registration happens at most once per id)."""
         return {e["id"]: e for e in self.events if e["stage"] == "registered"}
 
-    def m_total(self, new_ids: Iterable[str] = ()) -> int:
-        return len(self.ids("A") | set(new_ids))
+    def m_total(self, new_ids: Iterable[str] = (), budget: str | None = None) -> int:
+        """Hypotheses ever checked at stage A (+ the new ones), optionally of one significance budget only
+        (events written before budgets existed are "explore")."""
+        ids = {e["id"] for e in self.events if e["stage"] == "A" and (budget is None or e.get("budget", "explore") == budget)}
+        return len(ids | set(new_ids))
+
+    def watched(self) -> dict[str, dict[str, Any]]:
+        """id -> its watch-list event (docs/stage_lab.md section 10)."""
+        return {e["id"]: e for e in self.events if e["stage"] == "watch"}

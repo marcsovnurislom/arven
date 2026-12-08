@@ -110,7 +110,8 @@ def test_random_pool_and_control_are_deterministic() -> None:
 
 def test_grid_is_fixed_and_ids_unique() -> None:
     rules = le.generate_entries()
-    assert len(rules) == 101 and len({r.id for r in rules}) == 101
+    assert len(rules) == 127 and len({r.id for r in rules}) == 127
+    assert sum(r.budget == "primary" for r in rules) == 26
 
 
 def test_pipeline_judges_entries_against_zero_and_random_entries(tmp_path: Path) -> None:
@@ -145,3 +146,65 @@ def test_shift_control_keeps_cross_market_clustering() -> None:
     one = [r for r in rule.trades([a]) if r["period"] == "validation"]
     two = one + [dict(r, market="BBB") for r in one]
     assert rule.control_p95([a, b], two, "validation") == pytest.approx(rule.control_p95([a], one, "validation"))
+
+
+def test_explore_ids_did_not_change_when_budgets_were_added() -> None:
+    """The 101 exploratory entry rules were logged before budgets existed; their ids must stay the same."""
+    r = le.EntryRule("donchian", (("N", 336),), "long", 72, "crypto")
+    assert "budget" not in r.spec
+    assert le.EntryRule("donchian", (("N", 336),), "long", 72, "crypto", budget="primary").id != r.id
+
+
+def test_carry_hand_computed() -> None:
+    costs = le.Costs(side_bps=6.0, vol_mult=0.0, fixed_bps=1.0, stress_mult=2.0, funding=True)
+    m = market(n=3000, costs=costs)
+    m.f_time = np.arange(8, 3000, 8, dtype=np.int64) * H
+    m.f_avail, m.f_rate = m.f_time.copy(), np.full(len(m.f_time), 0.0001)
+    rows = le.carry_rows(m, "always", 0.0, 7)
+    r = rows[0]
+    assert r["entry_ms"] == m.f_avail[9] and r["exit_ms"] == r["entry_ms"] + 7 * 24 * H
+    n_fund = 7 * 24 // 8  # rates strictly after entry, up to and including exit
+    assert r["net_r"] == pytest.approx((n_fund * 0.0001 - 2 * (6 + 10) / 1e4) * 100)
+    assert rows[1]["entry_ms"] >= r["exit_ms"]  # back-to-back holds, never overlapping
+    assert le.carry_rows(m, "high", 0.0002, 7) == []  # the mean rate never exceeds 2 bp
+
+
+def test_xs_mom_uses_only_closed_bars_and_sunday_close() -> None:
+    ms = [market(n=4000, seed=s, name=f"C{s}") for s in range(6)]
+    rows = le.xs_mom_rows(ms, 168, 2, "both", 168)
+    assert rows and all(((r["arm_ms"] - H) // H) % 168 == 95 for r in rows)
+    k = 2500
+    cut_rows = le.xs_mom_rows([cut(m, k) for m in ms], 168, 2, "both", 168)
+    full = [(r["key"], r["net_r"]) for r in rows if r["exit_ms"] < k * H]
+    assert full == [(r["key"], r["net_r"]) for r in cut_rows if r["exit_ms"] < k * H]
+
+
+def test_primary_budget_has_its_own_m(tmp_path: Path) -> None:
+    m = market()
+    led = Ledger.load(tmp_path / "ledger.jsonl")
+    explore = le.generate_entries()[:3]
+    primary = [le.EntryRule("donchian", (("N", 480),), "long", 240, "all", budget="primary")]
+    pipeline.run([], explore + primary, led, 3700 * H, world=[m])
+    a = led.last(primary[0].id, "A")
+    assert a["budget"] == "primary" and a["result"]["threshold"] == pytest.approx(0.05)
+    assert led.last(explore[0].id, "A")["result"]["threshold"] == pytest.approx(0.05 / 3)
+
+
+def test_watch_list_one_per_group_no_market_rules_and_the_online_model(tmp_path: Path) -> None:
+    from arven.lab.hypotheses import OnlineRidge, Rule
+
+    led = Ledger.load(tmp_path / "ledger.jsonl")
+    hs = [le.EntryRule("donchian", (("N", n),), "long", 24, "all") for n in (72, 168, 336)]
+    hs += [le.EntryRule("tsmom", (("L", 72),), "long", 24, "all"),
+           Rule(scope=("*",), where=(("market", ("BTCUSDT",)),), action="only"),
+           Rule(scope=("*",), where=(("session", ("13-21 US",)),), action="only"), OnlineRidge()]
+    ps = [1e-5, 2e-5, 3e-5, 1e-3, 1e-9, 1e-2, 0.04]
+    for h, p in zip(hs, ps, strict=True):
+        led.append({"time_ms": 0, "id": h.id, "source": h.source, "describe": h.describe(), "spec": h.spec, "stage": "A",
+                    "result": {"p": p, "mean_r": 0.1}})
+    picked = pipeline.select_watch(hs, led)
+    ids = [h.id for h in picked]
+    assert ids[0] == hs[-1].id  # the online model first, always
+    assert hs[0].id in ids and hs[1].id not in ids and hs[2].id not in ids  # one Donchian only (the best)
+    assert hs[4].id not in ids  # no market rules (cost confound)
+    assert hs[3].id in ids and hs[5].id in ids

@@ -58,6 +58,18 @@ def render(summary: dict[str, Any], ledger: Ledger, now_ms: int, data_info: dict
         sp_rows.append([html.escape(e["describe"]), html.escape(e["source"]), str(e["result"]["n"]), _r(e["result"]["mean_r"]),
                         _r(e["result"]["scope_mean_r"]), f"{e['result']['p']:.2g}", "да" if e["result"]["pass"] else "нет",
                         "-" if b is None else ("да" if b["result"]["pass"] else "нет")])
+    watch_rows = []
+    for x in summary.get("watching", []):
+        cls = {"SUPPORTED": "good", "RETIRED": "bad"}.get(x.get("status", ""), "")
+        watch_rows.append([html.escape(x["describe"]), _d(x["watched_ms"]), str(x.get("n", 0)), _r(x.get("mean_r")),
+                           _r(x.get("lower_bound")), f"<b class='{cls}'>{STATUS_RU.get(x.get('status', ''), x.get('status', ''))}</b>"])
+    prim = sorted((e for e in last_a.values() if e.get("budget") == "primary"), key=lambda e: e["result"]["p"])
+    prim_rows = []
+    for e in prim:
+        b = ledger.last(e["id"], "B")
+        prim_rows.append([html.escape(e["describe"]), str(e["result"]["n"]), _r(e["result"]["mean_r"]), f"{e['result']['p']:.2g}",
+                          f"{e['result']['threshold']:.2g}", "да" if e["result"]["pass"] else "нет",
+                          "-" if b is None else f"{'да' if b['result']['pass'] else 'нет'} ({_r(b['result']['mean_r'])} R, контроль {_r(b['result']['control_p95'])})"])
     c = summary["counts"]
     rows = summary["rows"]
     fresh = "".join(f"<li>{html.escape(k)}: {html.escape(str(v))}</li>" for k, v in data_info.items())
@@ -94,6 +106,12 @@ th{{background:#f0f2f5;font-weight:600}} .good{{color:#0f7b3f}} .bad{{color:#b42
 <p class="muted">Считаются только сделки, появившиеся после регистрации гипотезы. Подтверждение: ≥ 60 сделок и нижняя граница
 среднего R &gt; 0 на уровне 0.05 / K.</p>
 {_table(["Гипотеза", "Зарегистрирована", "Сделок", "Средний R", "Нижняя граница", "Статус"], inc_rows)}
+<h2>Лист наблюдения</h2>
+<p class="muted">Ближайшие к проходу гипотезы и самообучающаяся модель: проверяются только на сделках после постановки в лист,
+по тем же строгим правилам (уровень 0.05 / {summary.get('k_watch', 0)}). Живые сигналы не меняют.</p>
+{_table(["Гипотеза", "В листе с", "Сделок", "Средний R", "Нижняя граница", "Статус"], watch_rows)}
+<h2>Основные гипотезы (с экономическим обоснованием, свой бюджет: M = {summary.get('m_primary', 0)})</h2>
+{_table(["Гипотеза", "Сделок (разр.)", "Средний R", "p", "Порог", "A", "B"], prim_rows)}
 <h2>Самообучающаяся модель и предложения</h2>
 {_table(["Гипотеза", "Источник", "Взято (разр.)", "Средний R", "Все сделки", "p", "A", "B"], sp_rows)}
 <h2>Новые семейства входов (15 лучших по p на разработке)</h2>

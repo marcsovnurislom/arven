@@ -18,12 +18,56 @@ import numpy as np
 
 from arven.lab import evaluate as ev
 from arven.lab.entries import EntryRule, Market
+from arven.lab.hypotheses import OnlineRidge, Rule
 from arven.lab.ledger import Ledger
 
 
+WATCH_SIZE = 5  # + the online model (docs/stage_lab.md section 10)
+
+
+def budget(h: Any) -> str:
+    return getattr(h, "budget", "explore")
+
+
 def _event(h: Any, stage: str, result: dict[str, Any], now_ms: int, commit: str | None) -> dict[str, Any]:
-    return {"time_ms": now_ms, "commit": commit, "id": h.id, "source": h.source, "describe": h.describe(), "spec": h.spec,
-            "stage": stage, "result": result}
+    return {"time_ms": now_ms, "commit": commit, "id": h.id, "source": h.source, "budget": budget(h), "describe": h.describe(),
+            "spec": h.spec, "stage": stage, "result": result}
+
+
+def watch_group(h: Any) -> str:
+    """Near-identical variants share a group; the watch list takes at most one per group."""
+    if isinstance(h, EntryRule):
+        return f"entry:{h.family}"
+    if isinstance(h, Rule):
+        return f"rule:{','.join(sorted(f for f, _ in h.where))}|{','.join(sorted(h.scope))}"
+    return f"other:{type(h).__name__}"
+
+
+def select_watch(hypotheses: Sequence[Any], ledger: Ledger, size: int = WATCH_SIZE) -> list[Any]:
+    """The online model + the ``size`` lowest stage-A p among hypotheses not incubating, with a positive kept mean,
+    no condition on ``market`` and at most one per group (section 10)."""
+    registered = ledger.registered()
+    picked: list[Any] = [h for h in hypotheses if isinstance(h, OnlineRidge)]
+    groups: set[str] = set()
+    ranked = []
+    for h in hypotheses:
+        a = ledger.last(h.id, "A")
+        if a is None or h.id in registered or isinstance(h, OnlineRidge):
+            continue
+        if isinstance(h, Rule) and any(f == "market" for f, _ in h.where):
+            continue
+        if a["result"]["mean_r"] is None or a["result"]["mean_r"] <= 0:
+            continue
+        ranked.append((a["result"]["p"], h.id, h))
+    for _, _, h in sorted(ranked, key=lambda x: (x[0], x[1])):
+        g = watch_group(h)
+        if g in groups:
+            continue
+        groups.add(g)
+        picked.append(h)
+        if len(picked) >= size + 1:
+            break
+    return picked
 
 
 @dataclass
@@ -51,7 +95,8 @@ def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledge
     s7 = _arrays(rows)
     by_id = {h.id: h for h in hypotheses}
     new = [h for h in hypotheses if h.id not in ledger.ids("A")]
-    m_total = ledger.m_total(h.id for h in new)
+    m_by = {b: ledger.m_total((h.id for h in new if budget(h) == b), budget=b) for b in ("explore", "primary")}
+    m_total = m_by["explore"]
     views: dict[str, View] = {}
 
     def view(h: Any) -> View:
@@ -71,7 +116,8 @@ def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledge
         v = view(h)
         entry = isinstance(h, EntryRule)
         dev = v.scope & (v.period == "development")
-        a = ev.stage_a_entry(v.net[dev], m_total, v.arm[dev] // ev.WEEK_MS) if entry else ev.stage_a(v.net[dev], v.keep[dev], m_total)
+        m_h = m_by[budget(h)]
+        a = ev.stage_a_entry(v.net[dev], m_h, v.arm[dev] // ev.WEEK_MS) if entry else ev.stage_a(v.net[dev], v.keep[dev], m_h)
         ledger.append(_event(h, "A", a, now_ms, commit))
         if not a["pass"]:
             continue
@@ -116,5 +162,30 @@ def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledge
             ledger.append(_event(h, "verdict", verdict, now_ms, commit))
         incubating.append({"id": hid, "describe": h.describe(), "registered_ms": reg["result"]["registered_ms"], **verdict})
 
-    return {"m_total": m_total, "k_total": k_total, "counts": counts, "incubating": incubating,
+    # watch list: chosen once (the first run after it was added), then judged on trades after its time
+    if not ledger.watched():
+        for h in select_watch(hypotheses, ledger):
+            ledger.append(_event(h, "watch", {"watched_ms": now_ms}, now_ms, commit))
+    watched = ledger.watched()
+    k_watch = len(watched)
+    watching = []
+    for hid, w in sorted(watched.items(), key=lambda kv: (kv[1]["time_ms"], kv[0])):
+        h = by_id.get(hid)
+        prev = ledger.last(hid, "watch_verdict")
+        base = {"id": hid, "describe": w["describe"], "watched_ms": w["result"]["watched_ms"]}
+        if prev is not None and prev["result"]["status"] in ("SUPPORTED", "RETIRED"):
+            watching.append(base | prev["result"])
+            continue
+        if h is None:
+            watching.append(base | {"status": "ORPHAN", "n": 0, "mean_r": None})
+            continue
+        v = view(h)
+        after = v.scope & v.keep & (v.period == "forward") & (v.arm >= w["result"]["watched_ms"])
+        verdict = ev.incubation(v.net[after], k_watch, v.arm[after] // ev.WEEK_MS)
+        if prev is None or prev["result"] != verdict:
+            ledger.append(_event(h, "watch_verdict", verdict, now_ms, commit))
+        watching.append(base | verdict)
+
+    return {"m_total": m_total, "m_primary": m_by["primary"], "k_total": k_total, "k_watch": k_watch, "counts": counts,
+            "incubating": incubating, "watching": watching,
             "rows": {p: int((s7[0] == p).sum()) for p in ("development", "validation", "forward")}}

@@ -1,5 +1,51 @@
 # ARVEN — Current state
 
+## ARVEN Lab: watch list + primary hypotheses - first 5 hypotheses incubating (2026-12-08, owner: "добавь лист наблюдения, сделай всё возможное")
+
+* **Watch list** (`docs/stage_lab.md` §10; `pipeline.select_watch`):
+  * Contents: the online model, plus the 5 lowest development p with a positive kept mean, at most one per group (entry family, or filter feature set + scope), and no `market` conditions.
+  * The list was chosen once, at the first run after it was added; each pick is logged as `watch`.
+  * Judging: only trades after `watched_ms`, by the incubation rule at 0.05 / K_w.
+  * Chosen 2026-12-08:
+    * the online model;
+    * funding carry, 30 days, high-funding entry at a 2 bp threshold (it passed A but had only 39 validation trades, under the 50 needed);
+    * s7_4h "only if no release near";
+    * s7_4h "skip normal volatility";
+    * Donchian N 336, 72 h, long only, crypto;
+    * s7_4h "only long".
+* **Primary budget** (`docs/stage_lab.md` §11): 26 hypotheses declared before the run with an economic reason; stage A threshold 0.05 / M_p (M_p = 26 → 0.0019). Exploratory ids are unchanged; a test and a check against the ledger confirm all 101 match.
+  * `funding_carry`:
+    * long spot + short perp, 6 variants;
+    * costs 32 bp per round trip (perp 6 bp, spot 10 bp per side);
+    * **basis change not modelled** (no spot prices stored);
+    * R = 1 % of notional; the stage B benchmark is zero.
+  * `xs_mom`: weekly rank of the crypto coins, top/bottom 3, 4 variants.
+  * Slow `donchian`: N 480 / 960, H 240 / 480, 16 variants. Disclosure: chosen after the hourly Donchian came closest in §9.
+* **Real run 2026-12-08:** 6 passed A, 5 passed B and C, so **5 are incubating** (K = 5). The first one to look at:
+  * **Funding carry, always, 30 days:** development +0.86 %/month (n 315), validation +0.53 % (n 144), stress +0.48 %, seen forward +0.07 % (n 40).
+  * Carry, high-funding entry, 7 days at 1 bp: development +0.52 %/week, validation +0.12 % (n 197), seen forward n 1.
+  * Carry, high-funding entry, 30 days at 1 bp: development +2.36 %, validation +1.21 % (n 61), seen forward n 1.
+  * Carry, high-funding entry, 7 days at 2 bp: development +0.70 %, validation +0.24 % (n 115), seen forward n 0.
+  * Donchian N 480, 240 h, long only, crypto: development p 0.0017 (threshold 0.0019), validation 5.05 R against a shift-control p95 of 4.95 (barely), seen forward +6.58 R (n 30).
+  * Failed:
+    * carry "always, 7 days": −0.04 %/week, because costs eat the weekly roll;
+    * every `xs_mom` variant: p 0.03-0.32;
+    * the other 15 slow-Donchian variants: p 0.002-0.04, just above the threshold.
+* **Reading:**
+  * The only economically grounded, robust-looking result is the funding carry. It is regime-dependent: strong in 2020-2024, near zero since 2026-07, when funding was low. It has never been tested with real basis, and its verdict needs months of post-registration forward data, since 30-day holds give about 9 trades per month.
+  * Slow trend is a borderline pass and must earn it on forward data.
+  * Nothing here is a live signal yet. `config/live.yaml` is untouched.
+* **Tests:** lab total 34. New tests cover:
+  * the carry trade, hand-computed;
+  * `xs_mom` uses Sunday 23:00 bars and is truncation-invariant;
+  * the primary budget has its own M;
+  * explore ids are unchanged;
+  * the watch list takes one per group, no market rules, and always the online model.
+* **Next, best value first:**
+  1. download Binance spot 1h klines to model the carry basis;
+  2. longer history (crypto spot from 2017, Dukascopy gold / FX from 2010) for the slow-trend power problem;
+  3. a maker/limit cost study.
+
 ## ARVEN Lab: new entry families added, none pass (2026-12-08, owner: "добавь новые семейства входов")
 
 * **Code:** `src/arven/lab/entries.py` adds six families on 1h bars of every market, spec in `docs/stage_lab.md` §9:

@@ -173,6 +173,8 @@ FAMILIES = {
     "bb_revert": (sig_bb_revert, "возврат к среднему от k сигм (Боллинджер)"),
     "session_breakout": (sig_session_breakout, "пробой азиатского диапазона в Европе"),
     "funding_contra": (sig_funding_contra, "против перекоса финансирования (z > k)"),
+    "funding_carry": (None, "сбор финансирования: спот лонг + фьючерс шорт (рыночно-нейтрально), R = 1 % номинала"),
+    "xs_mom": (None, "межмонетный моментум: лонг сильнейших, шорт слабейших, раз в неделю"),
 }
 
 
@@ -241,6 +243,76 @@ def pool_array(m: Market, side: int, hold: int, period: str) -> np.ndarray:
     return m.cached(("pool", side, hold, period), build)
 
 
+# --- primary families (docs/stage_lab.md section 11) ---------------------------------------------------------------
+
+SPOT_SIDE_BPS = 10.0  # Binance spot taker, VIP 0 (0.1 %); the spot leg of the carry trade
+WEEK = 7 * DAY
+
+
+def carry_rows(m: Market, variant: str, thr: float, days: int) -> list[dict[str, Any]]:
+    """Delta-neutral funding carry on one perpetual: long spot + short perp. A hold enters at the first bar opening at or
+    after the decision time and exits ``days`` later; it earns every funding rate in (entry, exit] (the short receives a
+    positive rate) and pays 2 sides on each leg. Basis change is NOT modelled (no spot prices stored). R = 1 % notional.
+    ``variant`` "always": re-enter right after each exit; "high": enter only when the mean of the last 9 known rates
+    (3 days) is above ``thr``, decided at each rate's availability."""
+    if len(m.f_rate) < 20:
+        return []
+    perp_side = m.costs.side_bps
+    cost = 2 * (perp_side + SPOT_SIDE_BPS) / 1e4
+    stress = 2 * 2 * (m.costs.stress_mult - 1) * m.costs.fixed_bps / 1e4
+    hold = days * 24
+    rows: list[dict[str, Any]] = []
+    free_from = 0  # bar index from which a new hold may start
+    for j in range(9, len(m.f_rate)):
+        if variant == "high" and m.f_rate[j - 8:j + 1].mean() <= thr:
+            continue
+        e = int(np.searchsorted(m.t, m.f_avail[j], side="left"))
+        if e < free_from or e + hold >= len(m.t):
+            continue
+        x = e + hold
+        entry_ms, exit_ms = int(m.t[e]), int(m.t[x])
+        period = m.period_of(entry_ms)
+        if period is None or m.period_of(exit_ms) != period or exit_ms > m.now_ms:
+            continue
+        a = np.searchsorted(m.f_time, entry_ms, side="right")
+        b = np.searchsorted(m.f_time, exit_ms, side="right")
+        earned = float(m.f_rate[a:b].sum())
+        rows.append({"key": f"{m.name}|carry|{e}", "period": period, "arm_ms": int(m.f_avail[j]), "entry_ms": entry_ms,
+                     "exit_ms": exit_ms, "net_r": (earned - cost) * 100, "stress_extra_r": stress * 100,
+                     "market": m.name, "market_class": m.klass, "side_i": -1, "hold": hold})
+        free_from = x
+    return rows
+
+
+def xs_mom_rows(markets: Sequence[Market], L: int, k: int, mode: str, hold: int) -> list[dict[str, Any]]:
+    """Cross-sectional momentum: at every Sunday 23:00 UTC bar close, rank the markets that have that bar by their last
+    ``L``-hour return; long the top ``k``, short the bottom ``k`` (mode "both") and hold ``hold`` bars per leg.
+    Needs at least 2k markets at that time. Legs are ordinary trades (:func:`trade_row`), one position per market."""
+    stamps = sorted({int(t) for m in markets for t in m.t[((m.t // H1) % 168) == 95]})  # 1970-01-01 00:00 was a Thursday: +95 h = Sunday 23:00
+    index = [{int(t): i for i, t in enumerate(m.t.tolist())} for m in markets]
+    busy = [-1] * len(markets)
+    rows: list[dict[str, Any]] = []
+    for ts in stamps:
+        cand = []
+        for j, m in enumerate(markets):
+            i = index[j].get(ts)
+            if i is None or i < L or not np.isfinite(m.c[i - L]) or m.c[i - L] <= 0:
+                continue
+            cand.append((m.c[i] / m.c[i - L] - 1, j, i))
+        if len(cand) < 2 * k:
+            continue
+        cand.sort()
+        legs = [(j, i, 1) for _, j, i in cand[-k:]] + ([(j, i, -1) for _, j, i in cand[:k]] if mode == "both" else [])
+        for j, i, side in legs:
+            if i + 1 < busy[j]:
+                continue
+            r = trade_row(markets[j], i, side, hold)
+            if r is not None:
+                rows.append(r)
+                busy[j] = i + 1 + hold
+    return rows
+
+
 @dataclass(frozen=True)
 class EntryRule:
     family: str
@@ -249,11 +321,13 @@ class EntryRule:
     hold: int  # bars
     scope: str  # "all" | "crypto"
     source: str = "entries"
+    budget: str = "explore"  # "primary": declared with an economic reason, own significance budget (section 11)
 
     @property
     def spec(self) -> dict[str, Any]:
-        return {"kind": "entry", "family": self.family, "params": dict(self.params), "mode": self.mode, "hold": self.hold,
+        spec = {"kind": "entry", "family": self.family, "params": dict(self.params), "mode": self.mode, "hold": self.hold,
                 "scope": self.scope}
+        return spec | ({"budget": self.budget} if self.budget != "explore" else {})  # explore ids stay as first logged
 
     @property
     def id(self) -> str:
@@ -262,16 +336,24 @@ class EntryRule:
     def describe(self) -> str:
         p = ", ".join(f"{k}={v}" for k, v in self.params)
         where = "все рынки" if self.scope == "all" else "крипта"
-        side = "лонг и шорт" if self.mode == "both" else "только лонг"
-        return f"[вход: {self.family}{' ' + p if p else ''}, держать {self.hold} ч, {side}, {where}] {FAMILIES[self.family][1]}"
+        side = {"both": "лонг и шорт", "long": "только лонг"}.get(self.mode, "рыночно-нейтрально")
+        tag = "основная, " if self.budget == "primary" else ""
+        return f"[{tag}вход: {self.family}{' ' + p if p else ''}, держать {self.hold} ч, {side}, {where}] {FAMILIES[self.family][1]}"
 
     def markets(self, world: Sequence[Market]) -> list[Market]:
         return [m for m in world if self.scope == "all" or m.klass == "crypto"]
 
     def trades(self, world: Sequence[Market]) -> list[dict[str, Any]]:
+        ms = self.markets(world)
+        prm = dict(self.params)
+        if self.family == "funding_carry":
+            rows = [r for m in ms for r in carry_rows(m, prm["variant"], prm["thr"], prm["days"])]
+            return sorted(rows, key=lambda r: (r["arm_ms"], r["key"]))
+        if self.family == "xs_mom":
+            return sorted(xs_mom_rows(ms, prm["L"], prm["k"], self.mode, self.hold), key=lambda r: (r["arm_ms"], r["key"]))
         fn = FAMILIES[self.family][0]
         rows = []
-        for m in self.markets(world):
+        for m in ms:
             idx, sides = fn(m, **dict(self.params), mode=self.mode)
             rows += simulate(m, idx, sides, self.hold)
         return sorted(rows, key=lambda r: (r["arm_ms"], r["key"]))
@@ -282,6 +364,8 @@ class EntryRule:
         random time offset (circular within the period) and re-scored at the new time - same market, side and holding.
         Trades that cluster in time (crypto breaks out together) stay clustered, so the control's spread is honest.
         Returns the 95th percentile of the mean net R over ``draws`` offsets."""
+        if self.family == "funding_carry":
+            return 0.0  # the claim is "holding the carry pays after costs": the benchmark is zero (section 11)
         if not kept:
             return float("nan")
         rng = np.random.default_rng(seed)
@@ -315,6 +399,17 @@ GRID: dict[str, list[dict[str, Any]]] = {
 }
 
 
+PRIMARY: list[EntryRule] = (
+    [EntryRule("funding_carry", (("days", d), ("thr", 0.0), ("variant", "always")), "short", d * 24, "crypto", budget="primary")
+     for d in (7, 30)]
+    + [EntryRule("funding_carry", (("days", d), ("thr", thr), ("variant", "high")), "short", d * 24, "crypto", budget="primary")
+       for thr in (0.0001, 0.0002) for d in (7, 30)]
+    + [EntryRule("xs_mom", (("L", L), ("k", 3)), mode, 168, "crypto", budget="primary") for L in (168, 720) for mode in ("both", "long")]
+    + [EntryRule("donchian", (("N", N),), mode, H, scope, budget="primary")
+       for N in (480, 960) for H in (240, 480) for mode in ("long", "both") for scope in ("all", "crypto")]
+)
+
+
 def generate_entries() -> list[EntryRule]:
     out = []
     for family, grid in GRID.items():
@@ -322,4 +417,4 @@ def generate_entries() -> list[EntryRule]:
         for g in grid:
             for scope in scopes:
                 out.append(EntryRule(family, tuple(sorted(g["params"].items())), g["mode"], g["hold"], scope))
-    return out
+    return out + PRIMARY
