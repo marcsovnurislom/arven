@@ -181,6 +181,7 @@ same fitting the original S7 was caught by).
 | 2026-12-03 | S7-U pre-registered: 1h, `s7_v2` drawing rules, 4h-EMA50 trend gate; success rule §5; period §6; 3 secondary variants §4 | nothing run | pending owner approval |
 | 2026-12-04 | Amendment A1 (§11): forward counts only setups armed at/after 2026-12-03T15:44:45Z; script re-registered | nothing evaluated | yes (owner-approved) |
 | 2026-12-04 | Amendment A2 (§12): the one-shot slice of §6 is the sealed test; owner opens it once for S7-U | see §12 / `data/research/s7_unified_test.json` | yes (owner-approved) |
+| 2026-12-04 | **Sealed test, one shot (08:28-08:33 UTC, commit 04fa5cb)** | 122 trades, mean -0.172 R (95 % CI -0.39..+0.05), total -20.9 R, stress -25.9 R, control p95 +0.155 -> **NOT SUPPORTED** | no (verdict final; forward paper continues) |
 
 ## 11. Amendment A1 (2026-12-04, owner-approved) — forward start cutoff
 
@@ -219,3 +220,20 @@ seed 7) on `s7_u`'s trades. Pooled: §5 exactly - (1) n >= 60 else INCONCLUSIVE,
 net R under the stress > 0. Logged to `evaluations.log`; result in `data/research/s7_unified_test.json`. The code
 path was smoke-checked on BTC validation (already seen) before the access. **Never re-run**; the go-forward paper
 (§6, A1) continues regardless of the result.
+
+### A2 result (2026-12-04, final - never re-run)
+
+Pooled over 11 markets (silver: no history in the period). **NOT SUPPORTED** - fails §5 (2), (3) and (4):
+
+| | n | mean R | 95 % CI | total R |
+|---|---|---|---|---|
+| **s7_u (baseline)** | 122 | -0.172 | -0.39 .. +0.05 | -20.9 (stress -25.9) |
+| random control (pooled, 200 draws) | | mean -0.004, p95 +0.155 | | |
+| s7_u_tf30 (reported) | 189 | -0.139 | -0.32 .. +0.04 | -26.3 |
+| s7_u_adx (reported) | 48 | -0.089 | -0.45 .. +0.27 | -4.3 |
+
+Per market (s7_u): BTC 13 / +0.0 R, gold 11 / +1.5, ETH 13 / -1.8, SOL 10 / +6.8, XRP 16 / -9.0, BNB 16 / -6.0,
+DOGE 12 / -3.5, ADA 20 / -4.7, LINK 8 / -1.2, EURUSD 1 / -1.0, GBPUSD 2 / -2.0. The 4h-trend gate that looked
+consistent on BTC development/validation (+0.68 / +0.63 R per trade aligned) did not carry to unseen data: S7-U is
+worse than a random entry with the same geometry. Files: `data/research/s7_unified_test.json`, per-market
+`trades_s7_u*_test*.json`; access logged in every market's `sealed_test_log.jsonl`.

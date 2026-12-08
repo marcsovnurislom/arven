@@ -64,6 +64,16 @@ def test_targets_use_the_nearest_resistance_inside_the_band():
     assert [p for p, _ in short] == pytest.approx([90.0, 83.0, 70.0])
 
 
+def test_fib_extension_targets_1618_21_2618():
+    """Owner's fib-extension TPs (2026-12-04): TP1 fib 1.618, TP2 fib 2.1 (a zero-width band), TP3 fib 2.618."""
+    tp = S7TradeParams(tp1_fib=1.618, tp2_band=(2.1, 2.1), tp3_fib=2.618)
+    got = targets(long_setup(), tp, np.array([115.0, 125.0]))  # level 0 = 90, span 20; no resistance at exactly 132
+    assert [p for p, _ in got] == pytest.approx([122.36, 132.0, 142.36]) and [f for _, f in got] == [0.5, 0.3, 0.2]
+    short = targets(short_setup(), tp, np.array([]))  # level 0 = 110, down 20
+    assert [p for p, _ in short] == pytest.approx([77.64, 68.0, 57.64])
+    assert targets(long_setup(), S7TradeParams(), np.array([]))[0][0] == pytest.approx(110.0)  # default unchanged
+
+
 def test_e1_needs_the_zone_reached_then_a_close_back_above_fib_half():
     os_ = orient(long_setup())
     low = np.array([104.0, 99.0, 99.5, 100.5])

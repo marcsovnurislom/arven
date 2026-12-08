@@ -199,3 +199,20 @@ def test_pre_breakeven_protects_a_trade_that_nearly_reached_tp1():
     assert run(path, S7TradeParams())[0].net_r == pytest.approx(-1.0)
     (out,) = run(path, S7TradeParams(management="PRE_BE_LADDER"))
     assert out.legs[0].reasons == ("STOP_BREAKEVEN",) and out.net_r == pytest.approx(0.0)
+
+
+FIB_TP = dict(entry="E2", tp1_fib=1.618, tp2_band=(2.1, 2.1), tp3_fib=2.618)
+FIB_PATH = {M + 5: (105.0, 105.0, 97.0, 98.0), M + 25: (98.0, 122.5, 98.0, 122.0), M + 55: (122.0, 132.5, 122.0, 132.0),
+            M + 80: (132.0, 132.0, 100.0, 100.0)}
+
+
+def test_fib_extension_targets_with_the_stop_to_tp1_or_to_level1_after_tp2():
+    # E2 at 97.64; TP1 fib 1.618 = 122.36 (50 %, stop -> entry), TP2 fib 2.1 = 132 (30 %), then a fall to 100:
+    # LADDER stops the last 20 % at TP1 = 122.36, LADDER_L1 at fib 1.0 = level 1 = 110 (owner, 2026-12-04)
+    risk = 97.64 - STOP
+    (a,) = run(FIB_PATH, S7TradeParams(**FIB_TP, management="LADDER"))
+    assert a.legs[0].reasons == ("TP1", "TP2", "STOP_TRAIL")
+    assert a.net_r == pytest.approx((0.5 * (122.36 - 97.64) + 0.3 * (132 - 97.64) + 0.2 * (122.36 - 97.64)) / risk)
+    (b,) = run(FIB_PATH, S7TradeParams(**FIB_TP, management="LADDER_L1"))
+    assert b.legs[0].reasons == ("TP1", "TP2", "STOP_TRAIL")
+    assert b.net_r == pytest.approx((0.5 * (122.36 - 97.64) + 0.3 * (132 - 97.64) + 0.2 * (110 - 97.64)) / risk)

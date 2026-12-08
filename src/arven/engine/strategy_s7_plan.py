@@ -25,7 +25,8 @@ ENTRIES = ("E1", "E2", "E3", "E4")
 # past TP3"): V0 = as evaluated; BE_TP1 = stop to entry after TP1; LADDER = stop to entry after TP1 and to TP1 after TP2;
 # PRE_BE_LADDER = LADDER plus a breakeven move once price has covered 70 % of the way to TP1; RUNNER = LADDER with the last
 # 20 % split 10 % at fib 2.0 and 10 % at fib 3.0 (stop to TP2 after fib 2.0)
-MANAGEMENTS = ("V0", "BE_TP1", "LADDER", "PRE_BE_LADDER", "RUNNER")
+# LADDER_L1 (owner, 2026-12-04) = LADDER but after TP2 the stop goes to fib 1.0 (level 1) instead of TP1
+MANAGEMENTS = ("V0", "BE_TP1", "LADDER", "PRE_BE_LADDER", "RUNNER", "LADDER_L1")
 STOPS = ("S1", "S2", "S3")
 TP_FRACTIONS = (0.5, 0.3, 0.2)
 
@@ -39,6 +40,7 @@ class S7TradeParams:
     s1_fib: float = 0.1  # S1: fib 0.1, just inside level 0
     s2_pad_atr: float = 0.25  # S2: level 0 minus 0.25 ATR
     s3_hard_atr: float = 1.0  # S3: hard stop at level 0 minus 1 ATR (plus the close-based exit)
+    tp1_fib: float = 1.0  # TP1: fib 1.0 = level 1 (owner's fib-extension study 2026-12-04 tries 1.618)
     tp2_band: tuple[float, float] = (1.272, 1.618)  # TP2: nearest resistance inside this fib band, else its far end
     tp3_fib: float = 2.0
     management: str = "V0"
@@ -130,7 +132,7 @@ def s3_exit_index(os_: OrientedSetup, c: np.ndarray, start: int) -> int | None:
 
 
 def targets(s: S7Setup, tp: S7TradeParams, resistances: np.ndarray) -> tuple[tuple[float, float], ...]:
-    """``(raw price, close fraction)`` for TP1 (fib 1.0), TP2 (the nearest known resistance inside the fib band, else the
+    """``(raw price, close fraction)`` for TP1 (fib ``tp1_fib``, default 1.0), TP2 (the nearest known resistance inside the fib band, else the
     band's far end) and TP3 (fib 2.0). ``resistances`` are raw prices of prior confirmed swing highs (lows for shorts)
     already known at the arming bar; the caller is responsible for that causality."""
     k = s.side
@@ -138,7 +140,7 @@ def targets(s: S7Setup, tp: S7TradeParams, resistances: np.ndarray) -> tuple[tup
     r = k * np.asarray(resistances, dtype=float)
     inside = r[(r >= lo_b) & (r <= hi_b)]
     tp2 = s.fib(tp.tp2_band[1]) if inside.size == 0 else k * float(inside.min())
-    prices = (s.fib(1.0), tp2, s.fib(tp.tp3_fib))
+    prices = (s.fib(tp.tp1_fib), tp2, s.fib(tp.tp3_fib))
     return tuple(zip(prices, TP_FRACTIONS, strict=True))
 
 
@@ -152,6 +154,8 @@ def management_plan(s: S7Setup, tp: S7TradeParams, fill: float, prices: tuple[fl
     ladder = (fill, prices[0], None)
     if tp.management == "LADDER":
         return prices, fracs, ladder, None
+    if tp.management == "LADDER_L1":
+        return prices, fracs, (fill, s.fib(1.0), None), None
     if tp.management == "PRE_BE_LADDER":
         risk = abs(fill - stop_price(s, tp))
         return prices, fracs, ladder, tp.pre_be_fraction * abs(prices[0] - fill) / risk
