@@ -19,12 +19,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import yaml
 
 from arven.core.config import load_config
 from arven.core.live_config import load_live_config
 from arven.core.macro_config import load_macro_events
 from arven.data.reader import open_readonly
+from arven.lab import entries as le
 from arven.lab import features as lf
 from arven.lab import pipeline, report
 from arven.lab.hypotheses import OnlineRidge, generate_g1, rule_from_dict
@@ -65,6 +67,51 @@ def build_rows(data_dir: Path, models: list[str]) -> tuple[list[dict], dict]:
     return rows, info
 
 
+def splits() -> dict[str, tuple[int, int]]:
+    d = yaml.safe_load(Path("config/splits.yaml").read_text(encoding="utf-8"))
+
+    def ms(s: str) -> int:
+        return int(datetime.fromisoformat(s).replace(tzinfo=UTC).timestamp() * 1000)
+
+    return {"development": (ms(d["development"]["start"]), ms(d["development"]["end"])),
+            "validation": (ms(d["validation"]["start"]), ms(d["validation"]["end"])),
+            "forward": (ms(d["forward_start"]), 2**62)}
+
+
+def build_world(now_ms: int) -> list[le.Market]:
+    """1h bars, funding and the live cost profile of every market (the same roots as the S7 rows)."""
+    live = load_live_config()
+    profile = {"BTCUSDT": live.cost_profile} | {m.instrument: m.cost_profile for m in live.markets}
+    perp = {"XAUUSD": "XAUUSDT", "XAGUSD": "XAGUSDT"}
+    periods = splits()
+    app = load_config()
+    con = open_db(app.data.database_path)
+    world = []
+    try:
+        for name, (_, symbols) in lf.market_roots(Path("data")).items():
+            bars: dict[int, tuple] = {}
+            for sym in symbols:
+                for r in con.execute("SELECT open_time_ms, open, high, low, close FROM ohlcv WHERE symbol = ? AND timeframe = '1h' "
+                                     "AND is_complete ORDER BY open_time_ms", [sym]).fetchall():
+                    bars[int(r[0])] = r[1:]
+            if len(bars) < 500:
+                continue
+            t = np.array(sorted(bars), dtype=np.int64)
+            ohlc = np.array([bars[k] for k in t.tolist()], dtype=float)
+            fsym = perp.get(name, name)
+            f = con.execute("SELECT funding_time_ms, available_at_ms, funding_rate FROM funding_rates WHERE symbol = ? "
+                            "ORDER BY funding_time_ms", [fsym]).fetchall()
+            prof = profile.get(fsym) or profile.get(name)
+            costs = le.Costs.from_profile(yaml.safe_load(Path("config", prof).read_text(encoding="utf-8")))
+            world.append(le.Market(name=name, klass=lf.market_class(name), t=t, o=ohlc[:, 0], h=ohlc[:, 1], l=ohlc[:, 2], c=ohlc[:, 3],
+                                   costs=costs, periods=periods, f_time=np.array([x[0] for x in f], dtype=np.int64),
+                                   f_avail=np.array([x[1] for x in f], dtype=np.int64), f_rate=np.array([x[2] for x in f], dtype=float),
+                                   now_ms=now_ms))
+    finally:
+        con.close()
+    return world
+
+
 def frozen_cuts(rows: list[dict]) -> list[float]:
     """Tercile cuts fitted on development once and then frozen (data/lab/cuts.json)."""
     f = LAB / "cuts.json"
@@ -90,13 +137,14 @@ def main() -> int:
     rows, info = build_rows(Path("data"), models)
     lf.apply_cuts(rows, frozen_cuts(rows))
     rows = lf.sort_rows(rows)
-    hyps = [*proposals(), OnlineRidge(), *generate_g1(rows, models)]  # a proposal equal to a G1 rule keeps its source
+    now_ms = int(time.time() * 1000)
+    world = build_world(now_ms)
+    hyps = [*proposals(), OnlineRidge(), *generate_g1(rows, models), *le.generate_entries()]  # a proposal equal to a G1 rule keeps its source
     seen: dict[str, object] = {}
     for h in hyps:
         seen.setdefault(h.id, h)
     ledger = Ledger.load(LAB / "ledger.jsonl")
-    now_ms = int(time.time() * 1000)
-    summary = pipeline.run(rows, list(seen.values()), ledger, now_ms, commit)
+    summary = pipeline.run(rows, list(seen.values()), ledger, now_ms, commit, world=world)
     summary |= {"time_ms": now_ms, "commit": commit, "seconds": round(time.time() - t0, 1)}
     (LAB / "last_run.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     page = report.render(summary, ledger, now_ms, info)

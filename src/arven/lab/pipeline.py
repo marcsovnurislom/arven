@@ -1,59 +1,95 @@
 """One lab run: new hypotheses through stages A -> B -> C, registration for incubation, and verdicts on everything
 incubating. Every check is written to the ledger before the next stage looks at the data.
+
+Two kinds of hypotheses share one ledger (and so one M and one K):
+* filters on S7 trades (:class:`~arven.lab.hypotheses.Rule`, :class:`~arven.lab.hypotheses.OnlineRidge`) - judged
+  against the S7 trades they drop (stage A) and against random selections (stage B);
+* entry families (:class:`~arven.lab.entries.EntryRule`) - their own trades, judged against zero (stage A) and against
+  random entries with the same holding time (stage B).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from arven.lab import evaluate as ev
-from arven.lab.hypotheses import Hypothesis
+from arven.lab.entries import EntryRule, Market
 from arven.lab.ledger import Ledger
 
 
-def _event(h: Hypothesis, stage: str, result: dict[str, Any], now_ms: int, commit: str | None) -> dict[str, Any]:
+def _event(h: Any, stage: str, result: dict[str, Any], now_ms: int, commit: str | None) -> dict[str, Any]:
     return {"time_ms": now_ms, "commit": commit, "id": h.id, "source": h.source, "describe": h.describe(), "spec": h.spec,
             "stage": stage, "result": result}
 
 
-def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Hypothesis], ledger: Ledger, now_ms: int,
-        commit: str | None = None) -> dict[str, Any]:
-    """``rows`` are time-sorted lab rows of every period (never the sealed test). Returns a summary for the report."""
-    period = np.array([r["period"] for r in rows])
-    arm = np.array([r["arm_ms"] for r in rows], dtype=np.int64)
-    net = np.array([r["net_r"] for r in rows])
-    stress = np.array([r["stress_extra_r"] for r in rows])
-    dev, val, fwd = period == "development", period == "validation", period == "forward"
+@dataclass
+class View:
+    """A hypothesis seen through its rows: arrays aligned with ``rows``; ``scope`` = the trades it is about."""
+
+    rows: Sequence[dict[str, Any]]
+    period: np.ndarray
+    arm: np.ndarray
+    net: np.ndarray
+    stress: np.ndarray
+    scope: np.ndarray
+    keep: np.ndarray
+
+
+def _arrays(rows: Sequence[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    return (np.array([r["period"] for r in rows], dtype=object), np.array([r["arm_ms"] for r in rows], dtype=np.int64),
+            np.array([r["net_r"] for r in rows], dtype=float), np.array([r["stress_extra_r"] for r in rows], dtype=float))
+
+
+def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledger, now_ms: int,
+        commit: str | None = None, world: Sequence[Market] = ()) -> dict[str, Any]:
+    """``rows`` are time-sorted S7 lab rows of every period (never the sealed test); ``world`` the markets for entry
+    families. Returns a summary for the report."""
+    s7 = _arrays(rows)
     by_id = {h.id: h for h in hypotheses}
     new = [h for h in hypotheses if h.id not in ledger.ids("A")]
     m_total = ledger.m_total(h.id for h in new)
-    masks: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    views: dict[str, View] = {}
 
-    def mask(h: Hypothesis) -> tuple[np.ndarray, np.ndarray]:
-        if h.id not in masks:
-            masks[h.id] = h.masks(rows)
-        return masks[h.id]
+    def view(h: Any) -> View:
+        if h.id not in views:
+            if isinstance(h, EntryRule):
+                own = h.trades(world)
+                p, a, n, s = _arrays(own)
+                ones = np.ones(len(own), dtype=bool)
+                views[h.id] = View(own, p, a, n, s, ones, ones)
+            else:
+                scope, keep = h.masks(rows)
+                views[h.id] = View(rows, *s7, scope, keep)
+        return views[h.id]
 
     counts = {"new": len(new), "A_pass": 0, "B_pass": 0, "C_pass": 0}
     for h in new:
-        scope, keep = mask(h)
-        a = ev.stage_a(net[scope & dev], keep[scope & dev], m_total)
+        v = view(h)
+        entry = isinstance(h, EntryRule)
+        dev = v.scope & (v.period == "development")
+        a = ev.stage_a_entry(v.net[dev], m_total, v.arm[dev] // ev.WEEK_MS) if entry else ev.stage_a(v.net[dev], v.keep[dev], m_total)
         ledger.append(_event(h, "A", a, now_ms, commit))
         if not a["pass"]:
             continue
         counts["A_pass"] += 1
         if ledger.last(h.id, "B") is not None:  # never validate the same idea twice
             continue
-        b = ev.stage_b(net[scope & val], stress[scope & val], keep[scope & val])
+        val = v.scope & (v.period == "validation")
+        if entry:
+            kept_rows = [r for r, k in zip(v.rows, val, strict=True) if k]
+            b = ev.stage_b_entry(v.net[val], v.stress[val], h.control_p95(world, kept_rows, "validation"))
+        else:
+            b = ev.stage_b(v.net[val], v.stress[val], v.keep[val])
         ledger.append(_event(h, "B", b, now_ms, commit))
         if not b["pass"]:
             continue
         counts["B_pass"] += 1
-        seen = scope & fwd & (arm < now_ms)
-        c = ev.stage_c(net[seen], keep[seen])
+        seen = v.scope & (v.period == "forward") & (v.arm < now_ms)
+        c = ev.stage_c(v.net[seen], v.keep[seen])
         ledger.append(_event(h, "C", c, now_ms, commit))
         if not c["pass"]:
             continue
@@ -73,12 +109,12 @@ def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Hypothesis], ledger
             incubating.append({"id": hid, "describe": reg["describe"], "registered_ms": reg["result"]["registered_ms"],
                                "status": "ORPHAN", "n": 0, "mean_r": None})
             continue
-        scope, keep = mask(h)
-        after = scope & keep & fwd & (arm >= reg["result"]["registered_ms"])
-        v = ev.incubation(net[after], k_total)
-        if prev is None or prev["result"] != v:
-            ledger.append(_event(h, "verdict", v, now_ms, commit))
-        incubating.append({"id": hid, "describe": h.describe(), "registered_ms": reg["result"]["registered_ms"], **v})
+        v = view(h)
+        after = v.scope & v.keep & (v.period == "forward") & (v.arm >= reg["result"]["registered_ms"])
+        verdict = ev.incubation(v.net[after], k_total, v.arm[after] // ev.WEEK_MS)
+        if prev is None or prev["result"] != verdict:
+            ledger.append(_event(h, "verdict", verdict, now_ms, commit))
+        incubating.append({"id": hid, "describe": h.describe(), "registered_ms": reg["result"]["registered_ms"], **verdict})
 
     return {"m_total": m_total, "k_total": k_total, "counts": counts, "incubating": incubating,
-            "rows": {"development": int(dev.sum()), "validation": int(val.sum()), "forward": int(fwd.sum())}}
+            "rows": {p: int((s7[0] == p).sum()) for p in ("development", "validation", "forward")}}

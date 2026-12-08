@@ -1,0 +1,147 @@
+"""ARVEN Lab entry families: no look-ahead, hand-computed trades, periods and the sealed window, funding sign."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from arven.lab import entries as le
+from arven.lab import pipeline
+from arven.lab.ledger import Ledger
+
+H = le.H1
+DEV = (0, 2000 * H)
+VAL = (2000 * H, 3000 * H)
+FWD = (3500 * H, 2**62)  # 3000..3500 plays the sealed test window
+PERIODS = {"development": DEV, "validation": VAL, "forward": FWD}
+FREE = le.Costs(side_bps=0.0, vol_mult=0.0, fixed_bps=0.0, stress_mult=1.0, funding=False)
+
+
+def market(n: int = 4000, seed: int = 1, costs: le.Costs = FREE, drift: float = 0.0, periods: dict | None = None, **kw) -> le.Market:
+    rng = np.random.default_rng(seed)
+    c = 100 * np.exp(np.cumsum(rng.normal(drift, 0.01, n)))
+    o = np.r_[c[0], c[:-1]]
+    h = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.003, n)))
+    lo = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.003, n)))
+    return le.Market(name=kw.pop("name", "BTCUSDT"), klass="crypto", t=np.arange(n, dtype=np.int64) * H, o=o, h=h, l=lo, c=c,
+                     costs=costs, periods=periods or PERIODS, now_ms=10**15, **kw)
+
+
+def cut(m: le.Market, k: int) -> le.Market:
+    keep = m.f_avail <= m.t[k - 1] + H
+    return le.Market(name=m.name, klass=m.klass, t=m.t[:k], o=m.o[:k], h=m.h[:k], l=m.l[:k], c=m.c[:k], costs=m.costs,
+                     periods=m.periods, f_time=m.f_time[keep], f_avail=m.f_avail[keep], f_rate=m.f_rate[keep], now_ms=m.now_ms)
+
+
+def with_funding(m: le.Market, seed: int = 2) -> le.Market:
+    rng = np.random.default_rng(seed)
+    ft = np.arange(8, len(m.t), 8, dtype=np.int64) * H
+    rate = rng.normal(0.0001, 0.0001, len(ft))
+    rate[rng.integers(100, len(ft), 25)] = 0.003  # crowded spikes
+    m.f_time, m.f_avail, m.f_rate = ft, ft, rate
+    return m
+
+
+CASES = [("tsmom", {"L": 72}), ("donchian", {"N": 72}), ("rsi_pullback", {"r": 30}), ("bb_revert", {"k": 2.5}),
+         ("session_breakout", {}), ("funding_contra", {"k": 2.0})]
+
+
+@pytest.mark.parametrize(("family", "params"), CASES)
+def test_signals_use_only_bars_closed_by_the_signal(family: str, params: dict) -> None:
+    m = with_funding(market())
+    fn = le.FAMILIES[family][0]
+    idx, sides = fn(m, **params, mode="both")
+    assert len(idx) > 5
+    for k in (800, 1500, 2600):
+        ci, cs = fn(cut(m, k), **params, mode="both")
+        full = [(i, s) for i, s in zip(idx.tolist(), sides.tolist(), strict=True) if i < k]
+        assert full == list(zip(ci.tolist(), cs.tolist(), strict=True))
+
+
+def test_trade_row_hand_computed_with_costs() -> None:
+    costs = le.Costs(side_bps=6.0, vol_mult=0.0, fixed_bps=1.0, stress_mult=2.0, funding=False)
+    m = market(costs=costs)
+    i, hold = 500, 10
+    r = le.trade_row(m, i, -1, hold)
+    entry, exit_ = m.o[i + 1], m.o[i + 1 + hold]
+    scale = entry / m.atr[i]
+    assert r["net_r"] == pytest.approx((-(exit_ / entry - 1) - 2 * 6e-4) * scale)
+    assert r["stress_extra_r"] == pytest.approx(2 * 1e-4 * scale)
+    assert r["arm_ms"] == (i + 1) * H and r["entry_ms"] == (i + 1) * H and r["exit_ms"] == (i + 1 + hold) * H
+
+
+def test_funding_long_pays_positive_rate() -> None:
+    m = market(costs=le.Costs(0.0, 0.0, 0.0, 1.0, True))
+    m.f_time = np.array([505 * H, 508 * H, 600 * H], dtype=np.int64)
+    m.f_avail, m.f_rate = m.f_time, np.array([0.001, 0.002, 0.5])
+    lng, sht = le.trade_row(m, 500, 1, 10), le.trade_row(m, 500, -1, 10)
+    scale = m.o[501] / m.atr[500]
+    gross = m.o[511] / m.o[501] - 1
+    assert lng["net_r"] == pytest.approx((gross - 0.003) * scale)
+    assert sht["net_r"] == pytest.approx((-gross + 0.003) * scale)
+
+
+def test_trades_never_touch_the_sealed_window_or_cross_periods() -> None:
+    m = market()
+    assert le.trade_row(m, 2990, 1, 24) is None  # validation entry, exit inside the sealed window
+    assert le.trade_row(m, 3200, 1, 5) is None  # entry inside the sealed window
+    assert le.trade_row(m, 1995, 1, 24) is None  # crosses development -> validation
+    assert le.trade_row(m, 3600, 1, 5)["period"] == "forward"
+    m.now_ms = 3603 * H
+    assert le.trade_row(m, 3600, 1, 5) is None  # not closed yet
+
+
+def test_one_position_at_a_time() -> None:
+    m = market()
+    rows = le.simulate(m, np.array([100, 101, 105, 110, 111]), np.array([1, 1, 1, 1, 1]), 10)
+    assert [r["entry_ms"] // H for r in rows] == [101, 111]
+
+
+def test_random_pool_and_control_are_deterministic() -> None:
+    m = market()
+    rule = le.EntryRule("tsmom", (("L", 72),), "both", 24, "all")
+    kept = [r for r in rule.trades([m]) if r["period"] == "validation"]
+    assert rule.control_p95([m], kept, "validation") == rule.control_p95([m], kept, "validation")
+    assert math.isfinite(rule.control_p95([m], kept, "validation"))
+
+
+def test_grid_is_fixed_and_ids_unique() -> None:
+    rules = le.generate_entries()
+    assert len(rules) == 101 and len({r.id for r in rules}) == 101
+
+
+def test_pipeline_judges_entries_against_zero_and_random_entries(tmp_path: Path) -> None:
+    """In a steady uptrend long-only momentum is "profitable" on development, but no better than random long entries
+    with the same holding time on validation - the control must stop it."""
+    long_periods = {"development": (0, 5000 * H), "validation": (5000 * H, 8000 * H), "forward": (9000 * H, 2**62)}
+    up = market(n=10000, drift=0.002, periods=long_periods)
+    rule = le.EntryRule("tsmom", (("L", 72),), "long", 24, "all")
+    led = Ledger.load(tmp_path / "ledger.jsonl")
+    s = pipeline.run([], [rule], led, 9500 * H, world=[up])
+    a, b = led.last(rule.id, "A")["result"], led.last(rule.id, "B")["result"]
+    assert a["pass"] and a["n"] >= 100
+    assert b["mean_r"] > 0 and not b["pass"] and b["mean_r"] <= b["control_p95"]
+    assert s["counts"] == {"new": 1, "A_pass": 1, "B_pass": 0, "C_pass": 0}
+
+
+def test_week_clustering_does_not_count_copies_as_new_evidence() -> None:
+    from arven.lab import evaluate as ev
+
+    rng = np.random.default_rng(3)
+    r = rng.normal(0.1, 1.0, 300)
+    weeks = np.arange(300) // 3
+    twice = np.r_[r, r]  # the same trades again on a perfectly correlated second market
+    assert ev.clustered_p(twice, np.r_[weeks, weeks]) == pytest.approx(ev.clustered_p(r, weeks))
+    assert ev.clustered_p(twice, np.arange(600)) < ev.clustered_p(r, weeks)  # naive counting would overstate it
+
+
+def test_shift_control_keeps_cross_market_clustering() -> None:
+    """Two identical markets: the control of trades doubled across them must be as wide as for one market."""
+    a, b = market(seed=9, name="AAA"), market(seed=9, name="BBB")
+    rule = le.EntryRule("donchian", (("N", 72),), "both", 24, "all")
+    one = [r for r in rule.trades([a]) if r["period"] == "validation"]
+    two = one + [dict(r, market="BBB") for r in one]
+    assert rule.control_p95([a, b], two, "validation") == pytest.approx(rule.control_p95([a], one, "validation"))

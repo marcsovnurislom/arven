@@ -35,7 +35,11 @@ def render(summary: dict[str, Any], ledger: Ledger, now_ms: int, data_info: dict
     a_pass = [e for e in last_a.values() if e["result"]["pass"]]
     b_pass = [e for e in all_b if e["result"]["pass"]]
     near = sorted(last_a.values(), key=lambda e: e["result"]["p"])[:15]
-    special = [e for e in last_a.values() if e["source"] != "g1"]
+    special = [e for e in last_a.values() if e["source"] not in ("g1", "entries")]
+    entry_best = sorted((e for e in last_a.values() if e["source"] == "entries"), key=lambda e: e["result"]["p"])[:15]
+    entry_rows = [[html.escape(e["describe"]), str(e["result"]["n"]), _r(e["result"]["mean_r"]), f"{e['result']['p']:.2g}",
+                   "да" if e["result"]["pass"] else "нет", "-" if ledger.last(e["id"], "B") is None else
+                   ("да" if ledger.last(e["id"], "B")["result"]["pass"] else "нет")] for e in entry_best]
 
     inc_rows = []
     for x in summary["incubating"]:
@@ -92,6 +96,10 @@ th{{background:#f0f2f5;font-weight:600}} .good{{color:#0f7b3f}} .bad{{color:#b42
 {_table(["Гипотеза", "Зарегистрирована", "Сделок", "Средний R", "Нижняя граница", "Статус"], inc_rows)}
 <h2>Самообучающаяся модель и предложения</h2>
 {_table(["Гипотеза", "Источник", "Взято (разр.)", "Средний R", "Все сделки", "p", "A", "B"], sp_rows)}
+<h2>Новые семейства входов (15 лучших по p на разработке)</h2>
+<p class="muted">Свои сделки, вход по открытию следующего часа, выход по времени; R = ATR(14) часа сигнала; издержки профиля
+рынка и финансирование. p считается по неделям: сделки одной недели на разных рынках - не независимые доказательства.</p>
+{_table(["Гипотеза", "Сделок (разр.)", "Средний R", "p", "A", "B"], entry_rows)}
 <h2>Валидация (ступень B) — все попытки</h2>
 {_table(["Гипотеза", "Сделок", "Средний R", "Со стрессом", "Случайный p95", "Все сделки", "Прошла"], b_rows)}
 <h2>Уже виденный живой период (ступень C)</h2>

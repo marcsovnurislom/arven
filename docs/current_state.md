@@ -1,5 +1,36 @@
 # ARVEN — Current state
 
+## ARVEN Lab: new entry families added, none pass (2026-12-08, owner: "добавь новые семейства входов")
+
+* **Code:** `src/arven/lab/entries.py` adds six families on 1h bars of every market, spec in `docs/stage_lab.md` §9:
+  * `tsmom`, `donchian`, `rsi_pullback`, `bb_revert`, `session_breakout`, `funding_contra`;
+  * 101 fixed hypotheses in total.
+* **Trade mechanics:**
+  * the signal uses bars closed at time i; entry at the next open, time exit after H bars;
+  * one position per market and hypothesis;
+  * R = the 1h ATR(14) at the signal bar;
+  * the market's live cost profile, plus recorded funding on perpetuals;
+  * a trade must exit inside its own period, so no trade is ever entered in the sealed window.
+* **Stages for entry families:**
+  * A: mean > 0 with a **week-clustered** p < 0.05 / M;
+  * B: above the p95 of a **time-shift random-entry control** (one random offset for all trades in a draw, which keeps cross-market clustering);
+  * incubation for every hypothesis uses a week-block bootstrap.
+* **Tests:** `tests/lab/test_lab_entries.py`, 15 tests. Lab total: 29. They cover:
+  * every family is unchanged under truncation at the signal bar (leakage);
+  * a hand-computed trade with costs and with the funding sign;
+  * the period and sealed-window boundaries;
+  * one position at a time;
+  * a copied trade on a perfectly correlated market adds no significance;
+  * the shift control is as wide for two identical markets as for one;
+  * an uptrend's long-only momentum passes A but fails B against the control.
+* **Why the clustering.** A dry run on a scratch copy of the ledger with naive statistics passed six "Donchian long-only" variants through A, B and C. The trades were treated as independent, and the control drew independent random entries.
+  * This was an artifact: crypto breaks out together, so one rally was counted once per coin.
+  * The statistics were fixed before anything was written to the real ledger.
+* **Real run, 2026-12-08:** 101 new hypotheses, M = 887, threshold 5.6e-5. **0 passed A**, so 0 incubating.
+  * Closest: Donchian N = 336, 72 h, long only, crypto. Development n 570, mean +1.67 R, week-clustered p 1.6e-4.
+  * Long-only breakouts and momentum lead the ranking: crypto's 2020-2021 uptrend shows through. Mean reversion (`bb_revert`) is the worst family, at −0.2..−0.37 R.
+  * A re-run appended nothing, which confirms the ledger's once-only rule.
+
 ## ARVEN Lab - the research factory, built and running nightly (2026-12-08, owner-approved)
 
 Spec: `docs/stage_lab.md` (owner: "да, пиши план", "и начни по этому плану работать", "продолжай пока не закончишь
