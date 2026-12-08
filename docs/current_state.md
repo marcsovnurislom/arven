@@ -1,5 +1,24 @@
 # ARVEN — Current state
 
+## ARVEN Lab: stage P - the untouched 2017-2019 prehistory; both trend hypotheses pass (2026-12-08)
+
+* **Spot data:** `scripts/lab/spot_klines.py` now fetches from 2017-07.
+  * Coverage: BTC/ETH from 2017-08, BNB 2017-11, ADA/XRP/LINK/DOGE on listing; no SOL before 2020.
+  * Old 404 months get a marker, so they are not re-requested nightly; `load_ohlc` returns full OHLC.
+* **Stage P** (`docs/stage_lab.md` §13, declared before the download). It applies once to every price-based entry hypothesis that is incubating or watched.
+  * Data: spot 1h bars before 2020-01-01, which the project never used. Costs: perp profile `costs.yaml`. Funding: an assumed 1 bp per 8 h, paid by longs.
+  * Rule: ≥ 30 trades and mean > 0 → pass; < 30 → few; else the hypothesis is RETIRED. The week-clustered p and the shift-control p95 are informational.
+  * The shift control is now bounded to the bars' real range. The prehistory period starts at 0, so without this the offsets ran into empty time. Validation results already logged are unaffected, because the window there is unchanged.
+* **Results 2026-12-08:**
+  * **Slow Donchian N 480 / H 240, long only, crypto (incubating):** n 97, mean +3.38 R, total +327.6 R, control p95 +3.34, p 0.048 → **pass**.
+  * **Donchian N 336 / H 72, long only, crypto (watch list):** n 200, mean +1.59 R, control p95 +1.06, p 0.008 → **pass**.
+  * The 2018 bear market is inside this window. These are the first checks on data nobody in the project had seen.
+* **Report:**
+  * a "what changed this run" table;
+  * cumulative-R sparklines (development grey / validation blue / forward green) for every incubating and watched hypothesis;
+  * a stage P table.
+* **Tests:** lab 36 (stage P statuses; a negative prehistory retires a registered hypothesis; P runs once only).
+
 ## ARVEN Lab: funding carry survives the real spot/perp basis - 9 incubating (2026-12-08)
 
 * **Spot data:** `scripts/lab/spot_klines.py` downloads Binance spot 1h klines from the public data.binance.vision archive. It covers 8 coins from 2019-12, about 90 monthly archives each (SOL from 2020-08).

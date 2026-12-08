@@ -34,6 +34,26 @@ def _event(h: Any, stage: str, result: dict[str, Any], now_ms: int, commit: str 
             "spec": h.spec, "stage": stage, "result": result}
 
 
+def curve(v: View, points: int = 160) -> list[list[float]]:
+    """Cumulative net R of the trades the hypothesis takes, over every period, thinned to about ``points`` points:
+    [[arm_ms, cumulative R, period index]] with periods development 0, validation 1, forward 2."""
+    take = v.scope & v.keep
+    if not take.any():
+        return []
+    arm, net, per = v.arm[take], v.net[take], v.period[take]
+    order = np.argsort(arm, kind="stable")
+    arm, cum, per = arm[order], np.cumsum(net[order]), per[order]
+    code = {"development": 0, "validation": 1, "forward": 2}
+    step = max(1, len(arm) // points)
+    idx = sorted(set(range(0, len(arm), step)) | {len(arm) - 1})
+    return [[int(arm[i]), round(float(cum[i]), 3), code.get(per[i], 3)] for i in idx]
+
+
+def is_price_entry(h: Any) -> bool:
+    """Entry hypotheses that need only prices (section 13): not the funding families."""
+    return isinstance(h, EntryRule) and not h.family.startswith("funding")
+
+
 def watch_group(h: Any) -> str:
     """Near-identical variants share a group; the watch list takes at most one per group."""
     if isinstance(h, EntryRule):
@@ -89,7 +109,7 @@ def _arrays(rows: Sequence[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.
 
 
 def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledger, now_ms: int,
-        commit: str | None = None, world: Sequence[Market] = ()) -> dict[str, Any]:
+        commit: str | None = None, world: Sequence[Market] = (), prehistory_world: Sequence[Market] = ()) -> dict[str, Any]:
     """``rows`` are time-sorted S7 lab rows of every period (never the sealed test); ``world`` the markets for entry
     families. Returns a summary for the report."""
     s7 = _arrays(rows)
@@ -142,7 +162,37 @@ def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledge
         counts["C_pass"] += 1
         ledger.append(_event(h, "registered", {"registered_ms": now_ms}, now_ms, commit))
 
-    registered = ledger.registered()
+    # watch list: chosen once (the first run after it was added), then judged on trades after its time
+    if not ledger.watched():
+        for h in select_watch(hypotheses, ledger):
+            ledger.append(_event(h, "watch", {"watched_ms": now_ms}, now_ms, commit))
+    registered, watched = ledger.registered(), ledger.watched()
+
+    # stage P (section 13): the untouched 2017-2019 prehistory, once per price-based entry hypothesis that is incubating
+    # or watched; a negative prehistory retires it
+    prehistory = []
+    if prehistory_world:
+        p_ids = [hid for hid in sorted(set(registered) | set(watched)) if hid in by_id and is_price_entry(by_id[hid])]
+        k_p = len(set(p_ids) | ledger.ids("P"))
+        for hid in p_ids:
+            if ledger.last(hid, "P") is not None:
+                continue
+            h = by_id[hid]
+            pre = h.trades(prehistory_world)
+            r = np.array([x["net_r"] for x in pre])
+            weeks = np.array([x["arm_ms"] for x in pre], dtype=np.int64) // ev.WEEK_MS
+            res = ev.stage_p(r, weeks, k_p, h.control_p95(prehistory_world, pre, "prehistory") if pre else float("nan"))
+            ledger.append(_event(h, "P", res, now_ms, commit))
+            if res["status"] == "fail":
+                retire = {"n": 0, "mean_r": None, "total_r": 0.0, "status": "RETIRED", "reason": "prehistory 2017-2019 negative"}
+                if hid in registered:
+                    ledger.append(_event(h, "verdict", retire, now_ms, commit))
+                if hid in watched:
+                    ledger.append(_event(h, "watch_verdict", retire, now_ms, commit))
+    for e in ledger.events:
+        if e["stage"] == "P":
+            prehistory.append({"id": e["id"], "describe": e["describe"], **e["result"]})
+
     k_total = len(registered)
     incubating = []
     for hid, reg in sorted(registered.items(), key=lambda kv: kv[1]["time_ms"]):
@@ -160,13 +210,9 @@ def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledge
         verdict = ev.incubation(v.net[after], k_total, v.arm[after] // ev.WEEK_MS)
         if prev is None or prev["result"] != verdict:
             ledger.append(_event(h, "verdict", verdict, now_ms, commit))
-        incubating.append({"id": hid, "describe": h.describe(), "registered_ms": reg["result"]["registered_ms"], **verdict})
+        incubating.append({"id": hid, "describe": h.describe(), "registered_ms": reg["result"]["registered_ms"], **verdict,
+                           "curve": curve(v)})
 
-    # watch list: chosen once (the first run after it was added), then judged on trades after its time
-    if not ledger.watched():
-        for h in select_watch(hypotheses, ledger):
-            ledger.append(_event(h, "watch", {"watched_ms": now_ms}, now_ms, commit))
-    watched = ledger.watched()
     k_watch = len(watched)
     watching = []
     for hid, w in sorted(watched.items(), key=lambda kv: (kv[1]["time_ms"], kv[0])):
@@ -184,8 +230,10 @@ def run(rows: Sequence[dict[str, Any]], hypotheses: Sequence[Any], ledger: Ledge
         verdict = ev.incubation(v.net[after], k_watch, v.arm[after] // ev.WEEK_MS)
         if prev is None or prev["result"] != verdict:
             ledger.append(_event(h, "watch_verdict", verdict, now_ms, commit))
-        watching.append(base | verdict)
+        watching.append(base | verdict | {"curve": curve(v)})
 
     return {"m_total": m_total, "m_primary": m_by["primary"], "k_total": k_total, "k_watch": k_watch, "counts": counts,
-            "incubating": incubating, "watching": watching,
+            "incubating": incubating, "watching": watching, "prehistory": prehistory,
+            "changes": [{"stage": e["stage"], "describe": e["describe"], "result": e["result"]} for e in ledger.events
+                        if e["time_ms"] == now_ms and e["stage"] in ("registered", "verdict", "watch", "watch_verdict", "P", "B")],
             "rows": {p: int((s7[0] == p).sum()) for p in ("development", "validation", "forward")}}

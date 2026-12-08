@@ -36,6 +36,9 @@ from arven.trade_context import load_tf_bars
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from spot_klines import ROOT as SPOT_ROOT  # noqa: E402
 from spot_klines import load as load_spot  # noqa: E402
+from spot_klines import load_ohlc as load_spot_ohlc  # noqa: E402
+
+PRE_END_MS = int(datetime(2020, 1, 1, tzinfo=UTC).timestamp() * 1000)  # stage P: the untouched prehistory ends here
 
 LAB = Path(os.environ.get("ARVEN_LAB_DIR", "data/lab"))  # a scratch dir for a dry run; the real ledger lives in data/lab
 PROPOSALS = Path("config/lab/proposals.yaml")
@@ -117,6 +120,26 @@ def build_world(now_ms: int) -> list[le.Market]:
     return world
 
 
+def build_prehistory() -> list[le.Market]:
+    """Stage P (stage_lab section 13): Binance spot 1h bars before 2020-01-01 of every crypto market that has them;
+    perpetual cost profile (costs.yaml); funding assumed at the profile's rate (1 bp per 8 h, a long pays)."""
+    prof = yaml.safe_load(Path("config/costs.yaml").read_text(encoding="utf-8"))
+    costs = le.Costs.from_profile(prof)
+    rate = float(prof["funding"]["assumed_rate_bps"]) / 1e4
+    world = []
+    for d in sorted(SPOT_ROOT.iterdir()) if SPOT_ROOT.is_dir() else []:
+        t, ohlc = load_spot_ohlc(d.name)
+        keep = t < PRE_END_MS
+        if keep.sum() < 24 * 120:  # under ~4 months: nothing to test
+            continue
+        t, ohlc = t[keep], ohlc[keep]
+        ft = np.arange((t[0] // (8 * 3_600_000) + 1) * 8 * 3_600_000, PRE_END_MS, 8 * 3_600_000, dtype=np.int64)
+        world.append(le.Market(name=d.name, klass="crypto", t=t, o=ohlc[:, 0], h=ohlc[:, 1], l=ohlc[:, 2], c=ohlc[:, 3],
+                               costs=costs, periods={"prehistory": (0, PRE_END_MS)}, f_time=ft, f_avail=ft,
+                               f_rate=np.full(len(ft), rate), now_ms=PRE_END_MS))
+    return world
+
+
 def frozen_cuts(rows: list[dict]) -> list[float]:
     """Tercile cuts fitted on development once and then frozen (data/lab/cuts.json)."""
     f = LAB / "cuts.json"
@@ -149,7 +172,7 @@ def main() -> int:
     for h in hyps:
         seen.setdefault(h.id, h)
     ledger = Ledger.load(LAB / "ledger.jsonl")
-    summary = pipeline.run(rows, list(seen.values()), ledger, now_ms, commit, world=world)
+    summary = pipeline.run(rows, list(seen.values()), ledger, now_ms, commit, world=world, prehistory_world=build_prehistory())
     summary |= {"time_ms": now_ms, "commit": commit, "seconds": round(time.time() - t0, 1)}
     (LAB / "last_run.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     page = report.render(summary, ledger, now_ms, info)

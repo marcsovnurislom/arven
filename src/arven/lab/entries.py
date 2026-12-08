@@ -387,7 +387,8 @@ class EntryRule:
         rng = np.random.default_rng(seed)
         by_m = {m.name: m for m in world}
         a, b = next(iter(world)).periods[period]
-        b = min(b, max(m.now_ms for m in world))
+        a = max(a, min(int(m.t[0]) for m in world))  # the period as far as there are bars (prehistory starts at 0)
+        b = min(b, max(m.now_ms for m in world), max(int(m.t[-1]) + H1 for m in world))
         span = b - a
         offsets = rng.integers(0, span // H1, size=draws) * H1
         sums, counts = np.zeros(draws), np.zeros(draws)

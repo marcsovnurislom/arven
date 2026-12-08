@@ -223,3 +223,29 @@ def test_carry_with_basis_adds_the_hedge_pnl_and_skips_holds_without_spot() -> N
     e, x = r0["entry_ms"] // H, r0["exit_ms"] // H
     hedge = (m.spot_o[x] / m.spot_o[e] - 1) - (m.o[x] / m.o[e] - 1)
     assert b0["net_r"] == pytest.approx(r0["net_r"] + hedge * 100)
+
+
+def test_stage_p_retires_a_registered_entry_with_a_negative_prehistory(tmp_path: Path) -> None:
+    from arven.lab import evaluate as ev
+
+    assert ev.stage_p(np.full(10, 1.0), np.arange(10), 1, 0.0)["status"] == "few"
+    assert ev.stage_p(np.full(40, 0.2), np.arange(40), 1, 0.0)["status"] == "pass"
+    assert ev.stage_p(np.full(40, -0.2), np.arange(40), 1, 0.0)["status"] == "fail"
+
+    long_periods = {"development": (0, 5000 * H), "validation": (5000 * H, 8000 * H), "forward": (9000 * H, 2**62)}
+    up = market(n=10000, drift=0.003, periods=long_periods)
+    pricey = le.Costs(side_bps=50.0, vol_mult=0.0, fixed_bps=1.0, stress_mult=2.0, funding=False)
+    down = market(n=6000, seed=4, costs=pricey, periods={"prehistory": (0, 10**15)})  # sideways, very costly
+    rule = le.EntryRule("donchian", (("N", 72),), "long", 24, "all", budget="primary")
+    led = Ledger.load(tmp_path / "ledger.jsonl")
+    led.append({"time_ms": 0, "id": rule.id, "source": rule.source, "describe": rule.describe(), "spec": rule.spec,
+                "stage": "registered", "result": {"registered_ms": 9000 * H}})
+    led.append({"time_ms": 0, "id": rule.id, "source": rule.source, "describe": rule.describe(), "spec": rule.spec,
+                "stage": "A", "result": {"p": 1.0, "mean_r": -1.0}})
+    s = pipeline.run([], [rule], led, 9500 * H, world=[up], prehistory_world=[down])
+    p = led.last(rule.id, "P")["result"]
+    assert p["status"] == "fail" and p["n"] >= 30
+    assert led.last(rule.id, "verdict")["result"]["status"] == "RETIRED"
+    assert s["incubating"][0]["status"] == "RETIRED"
+    pipeline.run([], [rule], led, 9600 * H, world=[up], prehistory_world=[down])
+    assert sum(e["stage"] == "P" for e in led.events) == 1  # once only

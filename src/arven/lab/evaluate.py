@@ -115,6 +115,22 @@ def stage_b_entry(r: np.ndarray, stress_extra: np.ndarray, control_p95: float) -
             "control_p95": control_p95, "scope_mean_r": float(r.mean())}
 
 
+P_MIN = 30
+
+
+def stage_p(r: np.ndarray, weeks: np.ndarray, k_total: int, control_p95: float) -> dict[str, Any]:
+    """Prehistory 2017-2019 (section 13): >= 30 trades and mean > 0 -> pass; fewer -> few; else fail (retire).
+    The week-clustered p and the shift-control p95 are reported, not decisive."""
+    n = len(r)
+    if n < P_MIN:
+        status = "few"
+    else:
+        status = "pass" if r.mean() > 0 else "fail"
+    return {"status": status, "n": int(n), "mean_r": _mean(r), "total_r": float(r.sum()) if n else 0.0,
+            "p": clustered_p(r, weeks) if n >= 2 else None, "alpha": A_ALPHA / max(1, k_total),
+            "control_p95": None if not np.isfinite(control_p95) else control_p95}
+
+
 def bootstrap_bounds(x: np.ndarray, lower_q: float, upper_q: float, draws: int = INC_BOOT, seed: int = SEED,
                      groups: np.ndarray | None = None) -> tuple[float, float]:
     """Bootstrap interval of the mean; with ``groups`` whole clusters (weeks) are resampled, not single trades."""
