@@ -1,0 +1,59 @@
+# ARVEN Lab - proposals (docs/stage_lab.md, section 3). Hypotheses from the owner and from Claude.
+# An LLM only proposes a rule here; the lab's code checks it (rule 9). Each entry is checked once and logged forever:
+# editing an entry makes a new hypothesis (new id), it does not re-test the old one.
+#
+#   scope:  "*" (all S7 versions) or a list of model ids (s7_trend_break_fib, s7_smc, s7_30m, s7_1h, s7_4h, s7_1d, s7_v2, s7_u, ...)
+#   where:  feature -> value or list of values (AND across features, OR within a list)
+#   action: only (take only these trades) | exclude (skip these trades)
+#
+# Feature values:
+#   trend_4h, trend_1h: "with the trade" | "against the trade"
+#   volatility: calm | normal | stormy          stop_atr: "tight (<1 ATR)" | "normal (1-2.5 ATR)" | "wide (>2.5 ATR)"
+#   move_24h: "chasing (>+3 ATR)" | "quiet (+-3 ATR)" | "after a drop (<-3 ATR)"
+#   session: "00-07 Asia" | "07-13 Europe" | "13-21 US" | "21-24 late"          weekday: Mon .. Sun
+#   news: "no release near" | "within 2 h before a release" | "within 2 h after a release"
+#   side: long | short     market_class: crypto | metals | fx     market: BTCUSDT, XAUUSD, ETHUSDT, ...
+#   touches: "3 or fewer" | "4+"    has_fvg, has_order_block: yes | no    zones: "0" | "1" | "2+"
+#   range_atr: small | medium | large   (fib grid size in 1h ATR, terciles of development)
+
+proposals:
+  - note: "Claude 2026-12-08: обе старшие тенденции по сделке"
+    scope: "*"
+    where: {trend_4h: "with the trade", trend_1h: "with the trade"}
+    action: only
+  - note: "Claude 2026-12-08: без выходных (тонкий рынок крипты)"
+    scope: "*"
+    where: {weekday: [Sat, Sun]}
+    action: exclude
+  - note: "Claude 2026-12-08: тренд 4h по сделке и не бурный рынок"
+    scope: "*"
+    where: {trend_4h: "with the trade", volatility: [calm, normal]}
+    action: only
+  - note: "Claude 2026-12-08: тренд 4h по сделке и FVG в зоне входа"
+    scope: "*"
+    where: {trend_4h: "with the trade", has_fvg: "yes"}
+    action: only
+  - note: "Claude 2026-12-08: не догонять движение"
+    scope: "*"
+    where: {move_24h: "chasing (>+3 ATR)"}
+    action: exclude
+  - note: "Claude 2026-12-08: только крупные структуры (большая фибо-сетка)"
+    scope: "*"
+    where: {range_atr: large}
+    action: only
+  - note: "Claude 2026-12-08: только ликвидные сессии Европа / США"
+    scope: "*"
+    where: {session: ["07-13 Europe", "13-21 US"]}
+    action: only
+  - note: "Claude 2026-12-08: не входить за 2 часа до макро-релиза"
+    scope: "*"
+    where: {news: "within 2 h before a release"}
+    action: exclude
+  - note: "Claude 2026-12-08: крипта, тренд 4h по сделке, нормальный стоп"
+    scope: "*"
+    where: {market_class: crypto, trend_4h: "with the trade", stop_atr: "normal (1-2.5 ATR)"}
+    action: only
+  - note: "Claude 2026-12-08: линия с 4+ касаниями и тренд 4h по сделке"
+    scope: "*"
+    where: {touches: "4+", trend_4h: "with the trade"}
+    action: only

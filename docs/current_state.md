@@ -1,5 +1,106 @@
 # ARVEN — Current state
 
+## ARVEN Lab - the research factory, built and running nightly (2026-12-08, owner-approved)
+
+Spec: `docs/stage_lab.md` (owner: "да, пиши план", "и начни по этому плану работать", "продолжай пока не закончишь
+полностью"). The factory automates the hypothesis -> test -> forward-check cycle that was done by hand for four months.
+
+* **Code:** `src/arven/lab/` contains five modules:
+  * `features.py`: arm-time circumstances of every exported S7 trade, using bars closed by `arm_time` only;
+  * `hypotheses.py`: `Rule` (scope, conditions, only/exclude) and `OnlineRidge`, the "learns on every trade" model;
+  * `evaluate.py`: stages A/B/C and the incubation verdict;
+  * `ledger.py`: append-only `data/lab/ledger.jsonl`;
+  * `pipeline.py` and `report.py`.
+
+  Scripts: `scripts/lab/run_lab.py` (one run) and `scripts/lab/nightly.py` (data refresh, forward export, lab run).
+
+  Hypotheses come from three sources:
+  * G1, generated automatically: every single feature value × scope (each S7 model, or all) × only/exclude;
+  * G2: `OnlineRidge`;
+  * `config/lab/proposals.yaml`: the owner's and Claude's ideas, with 10 initial multi-condition proposals.
+* **Rules, fixed before the first real run:**
+
+  | Stage | Data | Pass condition |
+  |---|---|---|
+  | A | development | ≥ 100 kept trades, kept mean > 0, Welch one-sided p < 0.05 / M, where M = all hypotheses ever checked |
+  | B | validation, once per hypothesis id | ≥ 50 kept, mean > 0 incl. under stress costs, above the random-selection p95 (2000 draws, seed 7) |
+  | C | already-seen forward | ≥ 20 kept → mean ≥ 0 |
+
+  Incubation counts only forward trades armed after registration:
+  * SUPPORTED at ≥ 60 trades with the bootstrap lower bound > 0 at 0.05 / K;
+  * RETIRED when the 90 % upper bound < 0, or at ≥ 300 trades.
+
+  The lab never reads the sealed test (`_test` / `_stress` files are not matched). It never changes `config/live.yaml`, and it sends nothing to Telegram.
+* **Tests:** 14 in `tests/lab/test_lab.py`. They cover:
+  * the features are unchanged when bars after `arm_time` are cut off (leakage);
+  * the online model's prediction for a trade does not change when results of trades not yet closed change (causality);
+  * the cuts are fitted on development only;
+  * sealed and stress files are never read;
+  * hand-computed stress cost;
+  * the stage statistics;
+  * the pipeline validates a hypothesis once and counts only post-registration trades.
+* **Automation:** scheduled task **ARVEN Lab**, daily 03:30, with StartWhenAvailable.
+  * It runs `pythonw scripts/lab/nightly.py` and logs to `data/lab/nightly.log`.
+  * It runs `arven [--instrument X] live tick --no-telegram` per market, then `s7_all_trades_export.py X forward`, then `run_lab.py`.
+  * Each step is a separate process with a timeout, so the live loop's memory leak does not matter here.
+  * The candle refresh is skipped while the live loop's heartbeat is fresh.
+  * The report goes to `data/lab/report.html` and `Desktop/ARVEN_Lab_report.html`.
+* **First real run, 2026-12-08 09:28-09:54 UTC:**
+  * all 12 ticks and exports exit 0, and the lab itself took 32 s;
+  * rows: development 4538, validation 2137, forward 816; 786 hypotheses, M = 786, so the stage A threshold is p < 6.4e-5.
+* **First real run, results:**
+  * **1 passed A:** "all S7, only BTCUSDT" (n 516, +0.169 R against −0.118 for the rest). It **failed B**: validation n 292, mean +0.139, but −0.002 under stress costs. The control p95 was −0.037. Caveat: BTC exports use the CFD cost profile and other crypto uses Binance taker fees, so a market rule partly measures costs (noted in the spec).
+  * **0 passed B, 0 are incubating.**
+  * The online model on development: kept 1651 of 4538, mean −0.044 against −0.085 for all, p 0.047, so **not** significant at 0.05 / M.
+  * The best proposals were "only large fib grid" (−0.031, p 0.02) and "crypto + 4h trend with + normal stop" (−0.014, p 0.034). No kept subset was positive.
+  * Reading: within the arm-time features, nothing reliably separates good S7 trades from bad ones. This is consistent with every earlier filter study.
+* **Live loop:** stays OFF, as the owner asked on 2026-12-07. The nightly job refreshes data without Telegram.
+* **Next:**
+  * add new hypothesis families beyond S7 filters (new entry types) to `config/lab/proposals.yaml` or as new generators;
+  * read the report after each night;
+  * commit when the owner says so. The ledger records `git rev-parse HEAD`, so until the lab code is committed that commit does not contain it.
+
+## S7 with fib-extension targets - exploratory, no S7 version turns positive (2026-12-05)
+
+Owner's idea: only the TPs change - TP1 fib 1.618 (50 %, stop -> break-even), TP2 fib 2.1 (30 %, stop -> TP1),
+TP3 fib 2.618 (20 %); variant 2: after TP2 the stop goes to fib 1.0 (level 1). `scripts/research/s7_fib_tp.py`
+(variants `orig` / `fibtp` / `fibtp_l1`), all 8 kind-s7 live models, dev + val (9 markets) + forward (12 markets),
+live costs, sealed test not used. Output `data/research/s7_fib_tp/` (+ `summary.json`). Engine: `S7TradeParams.tp1_fib`
+(default 1.0) and management `LADDER_L1`; tests `test_fib_extension_targets_1618_21_2618`,
+`test_fib_extension_targets_with_the_stop_to_tp1_or_to_level1_after_tp2`. Defaults unchanged, live unaffected.
+
+All periods pooled, mean net R per trade (95 % bootstrap CI):
+
+| model | orig | fibtp (stop->TP1) | fibtp_l1 (stop->fib 1) |
+|---|---|---|---|
+| s7_trend_break_fib (n~2500) | -0.142 [-0.19,-0.09] | -0.113 [-0.18,-0.04] | -0.119 |
+| s7_smc (n~1080) | -0.092 [-0.17,-0.02] | -0.012 [-0.12,+0.10] | -0.008 [-0.11,+0.10] |
+| s7_30m (n~1190) | -0.094 | -0.104 | -0.111 |
+| s7_1h (n~565) | -0.113 | -0.127 | -0.131 |
+| s7_4h (n~130) | -0.072 | -0.087 | -0.091 |
+| s7_1d (n=25) | -0.557 | -0.495 | -0.518 |
+| s7_v2 (n~1910) | -0.086 [-0.14,-0.03] | -0.052 [-0.13,+0.03] | -0.054 |
+| s7_u (n~345) | -0.007 [-0.15,+0.13] | +0.044 [-0.15,+0.23] | +0.037 |
+| all 8 pooled (n~7770) | -0.106 | -0.077 | -0.081 |
+
+Reading: the far targets cut the win rate from ~41 % to ~28 % and lift the mean R a little on the 15m models
+(trend_break_fib, SMC, v2 - better in each of dev/val/forward for SMC and trend_break_fib) and S7-U, but worse on
+30m/1h/4h. No version has a CI above 0; variant 2 (stop to fib 1) is ~equal to or slightly worse than variant 1.
+Exploratory on seen data - not a verdict; consistent with "the S7 entry moves like a coin flip".
+- Ops: the live process grew to 4 GB private memory in ~23 h (7.2 GB machine) and starved research runs (OOM);
+  restarted 2026-12-05 12:18. Likely leak - not investigated yet.
+
+## S7-U sealed test: NOT SUPPORTED (2026-12-04)
+
+- Owner opened the sealed test (2025-01..2026-07) once for S7-U (spec amendment A2, §12; commit 04fa5cb, script
+  registered sha256 22e808bf...). Clean check first: no S7 evaluation had read it (only Crowded Shorts had).
+- Result, 11 markets pooled (silver: no data): **122 trades, mean -0.172 R (95 % CI -0.39..+0.05), total -20.9 R;
+  cost stress -25.9 R; random-control p95 +0.155 -> NOT SUPPORTED** (fails §5 2/3/4). Variants: 30m 189 tr -0.139 R,
+  ADX 48 tr -0.089 R. The BTC-only 4h-trend effect did not generalise.
+- The sealed test is now used for S7. `s7_u` stays on live paper (go-forward, §6/A1), but no S7 claim can rest on it.
+- Code: `scripts/research/s7_unified.py --sealed-test` (+ `--smoke <period> <markets>`), `ex.Data(..., "test",
+  sealed_reason=...)`, `export(stress=, tag=)`, `random_control` returns per-draw means.
+
 ## S1-S3 retired, disk freed (2026-12-04, owner)
 
 - `config/live.yaml`: `run_legacy_paper: false` (BTC and gold) - the hourly Stage 8 S1-S3 paper run no longer runs;
