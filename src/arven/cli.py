@@ -743,11 +743,22 @@ def cmd_live_run(cfg: AppConfig, args: argparse.Namespace) -> int:
         stop_event = asyncio.Event()
 
         async def watch() -> None:
+            from arven.core.memory import limit_mb, over_limit, private_mb
+
+            limit, ticks = limit_mb(), 0
             while not stop_event.is_set():
                 if stop_file is not None and stop_file.exists():
                     print(f"stop file {stop_file} found - stopping.", flush=True)
                     stop_event.set()
                     return
+                ticks += 1
+                if ticks % 60 == 0:  # once a minute: native memory grows per tick and is never returned (core/memory.py)
+                    used = private_mb()
+                    if over_limit(used, limit):
+                        print(f"memory {used:.0f} MB > {limit:.0f} MB - stopping between polls; the scheduled task "
+                              "starts a fresh process within 5 minutes.", flush=True)
+                        stop_event.set()
+                        return
                 await asyncio.sleep(1.0)
 
         watcher = asyncio.create_task(watch())

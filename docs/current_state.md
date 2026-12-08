@@ -1,5 +1,21 @@
 # ARVEN — Current state
 
+## Live loop memory leak: diagnosed, guarded by a self-restart (2026-12-08)
+
+* **Probe:** `run_live_tick` for BTC, run repeatedly in one process with no Telegram.
+  * Python objects stay flat: tracemalloc showed 27.3 MB on all 8 ticks.
+  * Private memory grows about 25 MB per tick: 539 → 572 → 598 → 620 MB.
+  * The leak is therefore native memory that the allocator never returns. At 12 markets × several passes an hour this matches the ~4 GB/day seen on 2026-12-05.
+* **Tried and reverted:** a DuckDB `memory_limit = 2GB` / `threads = 2` on every connection. Growth stayed the same (524 → 643 MB in 6 ticks), so DuckDB's buffer cache is not the cause, and the change was not kept.
+* **Fix: memory guard.** `src/arven/core/memory.py` measures the process's private bytes. `arven live run` checks once a minute and stops between polls above `ARVEN_LIVE_MAX_MEMORY_MB` (default 1500; 0 disables). The "ARVEN Live" task repeats every 5 minutes with IgnoreNew and starts a fresh process; all live state is on disk. Tests: `tests/unit/test_memory_guard.py`.
+* **Tick time** (cProfile, one warm BTC tick, nothing else running): 26 s in total, made up of:
+  * 7.5 s Binance REST, of which 5.1 s is open-interest statistics;
+  * 5.3 s S7 detection (`_best_line`);
+  * 3.0 s features.
+
+  At 12 markets that is about 5 min a pass, well inside the 15-minute cadence. The 3-minutes-per-market passes seen on 2026-12-07, together with the DuckDB OutOfMemory errors in `live.jsonl`, are consistent with memory pressure from the leak, which the guard prevents.
+* The live loop stays OFF (owner, 2026-12-07); the guard takes effect when it is switched on again.
+
 ## ARVEN Lab: stage P - the untouched 2017-2019 prehistory; both trend hypotheses pass (2026-12-08)
 
 * **Spot data:** `scripts/lab/spot_klines.py` now fetches from 2017-07.
