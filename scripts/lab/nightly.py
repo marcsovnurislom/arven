@@ -76,6 +76,7 @@ def main() -> int:
             step(f"tick {m}", ["-m", "arven", *([] if m == "BTCUSDT" else ["--instrument", m]), "live", "tick", "--no-telegram"], 1800)
     for m in ms:
         step(f"export {m}", ["scripts/s7_all_trades_export.py", m, "forward"], 2400)
+    step("spot klines", ["scripts/lab/spot_klines.py"], 1800)  # the carry basis (stage_lab section 12)
     ok = step("lab", ["scripts/lab/run_lab.py"], 3600)
     log(f"=== nightly end ({'ok' if ok else 'lab FAILED'})")
     return 0 if ok else 1

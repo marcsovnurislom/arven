@@ -110,8 +110,8 @@ def test_random_pool_and_control_are_deterministic() -> None:
 
 def test_grid_is_fixed_and_ids_unique() -> None:
     rules = le.generate_entries()
-    assert len(rules) == 127 and len({r.id for r in rules}) == 127
-    assert sum(r.budget == "primary" for r in rules) == 26
+    assert len(rules) == 133 and len({r.id for r in rules}) == 133
+    assert sum(r.budget == "primary" for r in rules) == 32
 
 
 def test_pipeline_judges_entries_against_zero_and_random_entries(tmp_path: Path) -> None:
@@ -208,3 +208,18 @@ def test_watch_list_one_per_group_no_market_rules_and_the_online_model(tmp_path:
     assert hs[0].id in ids and hs[1].id not in ids and hs[2].id not in ids  # one Donchian only (the best)
     assert hs[4].id not in ids  # no market rules (cost confound)
     assert hs[3].id in ids and hs[5].id in ids
+
+
+def test_carry_with_basis_adds_the_hedge_pnl_and_skips_holds_without_spot() -> None:
+    m = market(n=3000, costs=le.Costs(side_bps=6.0, vol_mult=0.0, fixed_bps=1.0, stress_mult=2.0, funding=True))
+    m.f_time = np.arange(8, 3000, 8, dtype=np.int64) * H
+    m.f_avail, m.f_rate = m.f_time.copy(), np.full(len(m.f_time), 0.0001)
+    plain = le.carry_rows(m, "always", 0.0, 7)
+    assert le.carry_rows(m, "always", 0.0, 7, basis=True) == []  # no spot bars stored
+    m.spot_t = m.t.copy()
+    m.spot_o = m.o * (1 + 0.001 * np.sin(np.arange(len(m.t))))  # spot = perp with a small moving basis
+    with_b = le.carry_rows(m, "always", 0.0, 7, basis=True)
+    r0, b0 = plain[0], with_b[0]
+    e, x = r0["entry_ms"] // H, r0["exit_ms"] // H
+    hedge = (m.spot_o[x] / m.spot_o[e] - 1) - (m.o[x] / m.o[e] - 1)
+    assert b0["net_r"] == pytest.approx(r0["net_r"] + hedge * 100)

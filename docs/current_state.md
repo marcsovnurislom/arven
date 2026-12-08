@@ -1,5 +1,22 @@
 # ARVEN — Current state
 
+## ARVEN Lab: funding carry survives the real spot/perp basis - 9 incubating (2026-12-08)
+
+* **Spot data:** `scripts/lab/spot_klines.py` downloads Binance spot 1h klines from the public data.binance.vision archive. It covers 8 coins from 2019-12, about 90 monthly archives each (SOL from 2020-08).
+  * The data goes to `data/raw/binance_spot/1h/` and is never written into the database, because spot and perp share symbol names there.
+  * Microsecond timestamps in the 2025+ archives are handled. Prices match the perp, e.g. BTC on 2025-06-01: 104591.9 spot against 104544.6 perp.
+  * BTC basis: median −3.8 bp, p1 −8 bp, p99 +17 bp. 16 one-hour gaps in 7 years.
+  * The nightly job now refreshes the spot data before the lab run.
+* **`funding_carry_b`** (`docs/stage_lab.md` §12): the same 6 carry variants with the hedge's price P&L, declared after the §11 results were seen, as a robustness check. M_p = 32, threshold 0.0016.
+  * **Results:** 4 registered, the same 4 variants as without basis, with almost identical numbers.
+    * "Always, 30 d": development +0.84 %/month, validation +0.52 % (n 144), seen forward +0.08 % (n 32).
+    * "High, 7 d, 1 bp": validation +0.14 %/week.
+    * "High, 30 d, 1 bp": validation +1.26 %.
+    * "High, 7 d, 2 bp": validation +0.26 %.
+  * "Always, 7 d" again fails (−0.03 %/week, costs).
+  * **Conclusion:** the basis assumption does not drive the carry result.
+* **Status:** K = 9 incubating (8 carry, 1 slow Donchian); 6 on the watch list. Tests: lab 35.
+
 ## ARVEN Lab: watch list + primary hypotheses - first 5 hypotheses incubating (2026-12-08, owner: "добавь лист наблюдения, сделай всё возможное")
 
 * **Watch list** (`docs/stage_lab.md` §10; `pipeline.select_watch`):

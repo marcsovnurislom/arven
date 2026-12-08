@@ -65,6 +65,8 @@ class Market:
     f_avail: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))  # when each rate was known
     f_rate: np.ndarray = field(default_factory=lambda: np.zeros(0))
     now_ms: int = 0
+    spot_t: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))  # spot 1h bar open times (carry basis)
+    spot_o: np.ndarray = field(default_factory=lambda: np.zeros(0))  # spot 1h opens
     _cache: dict[Any, np.ndarray] = field(default_factory=dict)
 
     def cached(self, key: Any, fn) -> np.ndarray:  # noqa: ANN001
@@ -174,6 +176,7 @@ FAMILIES = {
     "session_breakout": (sig_session_breakout, "пробой азиатского диапазона в Европе"),
     "funding_contra": (sig_funding_contra, "против перекоса финансирования (z > k)"),
     "funding_carry": (None, "сбор финансирования: спот лонг + фьючерс шорт (рыночно-нейтрально), R = 1 % номинала"),
+    "funding_carry_b": (None, "сбор финансирования С БАЗИСОМ (реальные спотовые цены), R = 1 % номинала"),
     "xs_mom": (None, "межмонетный моментум: лонг сильнейших, шорт слабейших, раз в неделю"),
 }
 
@@ -249,12 +252,20 @@ SPOT_SIDE_BPS = 10.0  # Binance spot taker, VIP 0 (0.1 %); the spot leg of the c
 WEEK = 7 * DAY
 
 
-def carry_rows(m: Market, variant: str, thr: float, days: int) -> list[dict[str, Any]]:
+def spot_open_at(m: Market, ms: int) -> float | None:
+    """The spot 1h open at exactly ``ms`` (None if that spot bar is not stored)."""
+    k = int(np.searchsorted(m.spot_t, ms))
+    return float(m.spot_o[k]) if k < len(m.spot_t) and int(m.spot_t[k]) == ms else None
+
+
+def carry_rows(m: Market, variant: str, thr: float, days: int, basis: bool = False) -> list[dict[str, Any]]:
     """Delta-neutral funding carry on one perpetual: long spot + short perp. A hold enters at the first bar opening at or
     after the decision time and exits ``days`` later; it earns every funding rate in (entry, exit] (the short receives a
     positive rate) and pays 2 sides on each leg. Basis change is NOT modelled (no spot prices stored). R = 1 % notional.
     ``variant`` "always": re-enter right after each exit; "high": enter only when the mean of the last 9 known rates
-    (3 days) is above ``thr``, decided at each rate's availability."""
+    (3 days) is above ``thr``, decided at each rate's availability.
+    ``basis=True`` (section 12): the hedge's price P&L is added - (spot exit / spot entry - 1) - (perp exit / perp entry - 1),
+    equal notionals, opens of the entry and exit bars; a hold without both spot bars is not scored."""
     if len(m.f_rate) < 20:
         return []
     perp_side = m.costs.side_bps
@@ -277,7 +288,12 @@ def carry_rows(m: Market, variant: str, thr: float, days: int) -> list[dict[str,
         a = np.searchsorted(m.f_time, entry_ms, side="right")
         b = np.searchsorted(m.f_time, exit_ms, side="right")
         earned = float(m.f_rate[a:b].sum())
-        rows.append({"key": f"{m.name}|carry|{e}", "period": period, "arm_ms": int(m.f_avail[j]), "entry_ms": entry_ms,
+        if basis:
+            se, sx = spot_open_at(m, entry_ms), spot_open_at(m, exit_ms)
+            if se is None or sx is None or se <= 0:
+                continue
+            earned += (sx / se - 1) - (m.o[x] / m.o[e] - 1)
+        rows.append({"key": f"{m.name}|carry{'b' if basis else ''}|{e}", "period": period, "arm_ms": int(m.f_avail[j]), "entry_ms": entry_ms,
                      "exit_ms": exit_ms, "net_r": (earned - cost) * 100, "stress_extra_r": stress * 100,
                      "market": m.name, "market_class": m.klass, "side_i": -1, "hold": hold})
         free_from = x
@@ -346,8 +362,8 @@ class EntryRule:
     def trades(self, world: Sequence[Market]) -> list[dict[str, Any]]:
         ms = self.markets(world)
         prm = dict(self.params)
-        if self.family == "funding_carry":
-            rows = [r for m in ms for r in carry_rows(m, prm["variant"], prm["thr"], prm["days"])]
+        if self.family in ("funding_carry", "funding_carry_b"):
+            rows = [r for m in ms for r in carry_rows(m, prm["variant"], prm["thr"], prm["days"], basis=self.family == "funding_carry_b")]
             return sorted(rows, key=lambda r: (r["arm_ms"], r["key"]))
         if self.family == "xs_mom":
             return sorted(xs_mom_rows(ms, prm["L"], prm["k"], self.mode, self.hold), key=lambda r: (r["arm_ms"], r["key"]))
@@ -364,7 +380,7 @@ class EntryRule:
         random time offset (circular within the period) and re-scored at the new time - same market, side and holding.
         Trades that cluster in time (crypto breaks out together) stay clustered, so the control's spread is honest.
         Returns the 95th percentile of the mean net R over ``draws`` offsets."""
-        if self.family == "funding_carry":
+        if self.family in ("funding_carry", "funding_carry_b"):
             return 0.0  # the claim is "holding the carry pays after costs": the benchmark is zero (section 11)
         if not kept:
             return float("nan")
@@ -410,6 +426,14 @@ PRIMARY: list[EntryRule] = (
 )
 
 
+# section 12 (declared 2026-12-08, after the carry results above were seen - a robustness check of the same idea):
+# the same 6 carry variants with the real spot/perp basis
+PRIMARY_BASIS: list[EntryRule] = [
+    EntryRule("funding_carry_b", r.params, r.mode, r.hold, r.scope, budget="primary")
+    for r in PRIMARY if r.family == "funding_carry"
+]
+
+
 def generate_entries() -> list[EntryRule]:
     out = []
     for family, grid in GRID.items():
@@ -417,4 +441,4 @@ def generate_entries() -> list[EntryRule]:
         for g in grid:
             for scope in scopes:
                 out.append(EntryRule(family, tuple(sorted(g["params"].items())), g["mode"], g["hold"], scope))
-    return out + PRIMARY
+    return out + PRIMARY + PRIMARY_BASIS

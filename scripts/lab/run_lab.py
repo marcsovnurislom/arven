@@ -33,6 +33,10 @@ from arven.lab.hypotheses import OnlineRidge, generate_g1, rule_from_dict
 from arven.lab.ledger import Ledger
 from arven.trade_context import load_tf_bars
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from spot_klines import ROOT as SPOT_ROOT  # noqa: E402
+from spot_klines import load as load_spot  # noqa: E402
+
 LAB = Path(os.environ.get("ARVEN_LAB_DIR", "data/lab"))  # a scratch dir for a dry run; the real ledger lives in data/lab
 PROPOSALS = Path("config/lab/proposals.yaml")
 
@@ -103,10 +107,11 @@ def build_world(now_ms: int) -> list[le.Market]:
                             "ORDER BY funding_time_ms", [fsym]).fetchall()
             prof = profile.get(fsym) or profile.get(name)
             costs = le.Costs.from_profile(yaml.safe_load(Path("config", prof).read_text(encoding="utf-8")))
+            st, so = load_spot(name) if (SPOT_ROOT / name).is_dir() else (np.zeros(0, dtype=np.int64), np.zeros(0))
             world.append(le.Market(name=name, klass=lf.market_class(name), t=t, o=ohlc[:, 0], h=ohlc[:, 1], l=ohlc[:, 2], c=ohlc[:, 3],
                                    costs=costs, periods=periods, f_time=np.array([x[0] for x in f], dtype=np.int64),
                                    f_avail=np.array([x[1] for x in f], dtype=np.int64), f_rate=np.array([x[2] for x in f], dtype=float),
-                                   now_ms=now_ms))
+                                   now_ms=now_ms, spot_t=st, spot_o=so))
     finally:
         con.close()
     return world
