@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Преимущество или везение? Проверка стратегии</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f3f2f8; --surface: #ffffff; --ink: #1d1a3a; --ink-2: #5f5c78; --rule: #dddbe8;
+  --grid: #e7e7e7; --axis: #c2c2c2; --accent: #6a4ce2; --on-accent: #ffffff; --luck: #b9bccb;
+  --pos: #257de0; --neg: #ec4647; --good: #0aac23; --good-text: #006c10; --warn: #fbb315; --crit: #dc3c3d;
+  --display: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #100f18; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --rule: #34323f;
+    --grid: #303030; --axis: #474747; --accent: #9887ef; --on-accent: #100f18; --luck: #565968;
+    --pos: #338ced; --neg: #eb6263; --good-text: #53c556;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.55 var(--body); }
+main { max-width: 880px; margin: 0 auto; padding: 56px 24px 96px; }
+h1 { font: 600 clamp(36px, 7vw, 60px)/1.02 var(--display); font-stretch: 85%; letter-spacing: -0.01em; margin: 0 0 16px; }
+h2 { font: 600 24px/1.2 var(--display); font-stretch: 90%; margin: 0 0 12px; }
+h3 { font: 600 16px/1.3 var(--body); margin: 0 0 2px; }
+p { margin: 0 0 12px; max-width: 68ch; }
+.lead { font-size: 18px; color: var(--ink-2); }
+.note { color: var(--ink-2); font-size: 14px; }
+section { margin-top: 48px; }
+label, legend { font-weight: 600; display: block; margin-bottom: 6px; padding: 0; }
+textarea, select, input[type=number] {
+  font: 15px/1.4 var(--body); color: var(--ink); background: var(--surface); border: 1px solid var(--rule);
+  border-radius: 6px; padding: 9px 11px; width: 100%;
+}
+textarea { min-height: 148px; resize: vertical; font-variant-numeric: tabular-nums; }
+select, input[type=number] { max-width: 420px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+button, .filebtn {
+  font: 600 15px/1 var(--body); color: var(--ink); background: transparent; border: 1px solid var(--ink-2);
+  border-radius: 6px; padding: 11px 16px; cursor: pointer;
+}
+button:hover, .filebtn:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-size: 17px; padding: 14px 28px; }
+.filebtn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.filebtn:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
+fieldset { border: 0; padding: 0; margin: 0 0 24px; }
+.choice { display: flex; gap: 10px; align-items: baseline; font-weight: 400; margin: 0 0 6px; max-width: 68ch; }
+.choice input { flex: none; accent-color: var(--accent); }
+#status { min-height: 22px; margin-top: 10px; }
+#status.bad { color: var(--crit); font-weight: 600; }
+
+#result { border-top: 3px solid var(--ink); padding-top: 32px; }
+.verdict { display: grid; grid-template-columns: 8px 1fr; gap: 20px; margin-bottom: 28px; }
+.verdict .bar { border-radius: 4px; background: var(--ink-2); }
+.verdict[data-kind=passed] .bar { background: var(--good); }
+.verdict[data-kind=candidate] .bar, .verdict[data-kind=few] .bar { background: var(--warn); }
+.verdict[data-kind=loss] .bar { background: var(--crit); }
+.verdict .kind { display: flex; gap: 8px; align-items: center; color: var(--ink-2); font-weight: 600; margin-bottom: 6px; }
+.verdict .say { font: 600 clamp(32px, 6vw, 52px)/1.05 var(--display); font-stretch: 85%; margin: 0 0 12px; }
+.verdict p { font-size: 18px; }
+.icon { width: 20px; height: 20px; flex: none; }
+
+.chart { background: var(--surface); border-radius: 8px; padding: 20px 20px 12px; margin: 0 0 20px; position: relative; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { font: 12px var(--body); fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+.chart text.strong { fill: var(--ink); font-weight: 600; font-size: 13px; }
+.legend { display: flex; gap: 18px; font-size: 13px; color: var(--ink-2); margin: 6px 0 10px; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.tip {
+  position: absolute; pointer-events: none; background: var(--ink); color: var(--surface); font-size: 13px; line-height: 1.35;
+  padding: 7px 10px; border-radius: 6px; white-space: nowrap; transform: translate(-50%, -100%); margin-top: -10px; display: none; z-index: 2;
+}
+.tip b { font-size: 14px; }
+details { margin-top: 6px; }
+summary { cursor: pointer; color: var(--ink-2); font-size: 14px; width: fit-content; }
+table { border-collapse: collapse; font-size: 14px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 5px 18px 5px 0; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; color: var(--ink-2); }
+.scroll { max-height: 280px; overflow: auto; }
+
+.checks { list-style: none; padding: 0; margin: 0 0 28px; }
+.checks li { display: grid; grid-template-columns: 20px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--rule); }
+.checks li:first-child { border-top: 1px solid var(--rule); }
+.checks .icon { margin-top: 2px; }
+.checks p { margin: 0; color: var(--ink-2); }
+[hidden] { display: none !important; }
+@media (max-width: 560px) { main { padding: 32px 16px 64px; } .chart { padding: 14px 10px 8px; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Преимущество или везение?</h1>
+  <p class="lead">Вставьте список сделок своей стратегии. Проверка покажет, можно ли объяснить её результат простым везением.
+  Расчёт идёт в этом окне: данные не покидают ваш компьютер.</p>
+</header>
+
+<section aria-labelledby="h-data">
+  <h2 id="h-data">Сделки</h2>
+  <label for="src">Таблица сделок: дата и результат каждой сделки</label>
+  <textarea id="src" spellcheck="false" placeholder="Скопируйте таблицу из Excel или выгрузку из терминала, например:&#10;дата;результат&#10;05.01.2026 14:30;1,5&#10;06.01.2026 09:15;-1&#10;09.01.2026 17:40;-1"></textarea>
+  <p class="note">Результат может быть в R, в процентах или в деньгах. Нужны все сделки подряд, включая убыточные.</p>
+  <div class="row">
+    <label class="filebtn" style="margin:0">Выбрать файл<input id="file" type="file" accept=".csv,.txt,.tsv,text/plain,text/csv"></label>
+    <button type="button" id="demo-luck">Показать пример: везение</button>
+    <button type="button" id="demo-edge">Показать пример: преимущество</button>
+  </div>
+  <div id="status" class="note" role="status" aria-live="polite"></div>
+  <div class="cols" id="cols" hidden>
+    <div><label for="col-date">Столбец с датой</label><select id="col-date"></select></div>
+    <div><label for="col-res">Столбец с результатом</label><select id="col-res"></select></div>
+  </div>
+</section>
+
+<section aria-labelledby="h-q">
+  <h2 id="h-q">Четыре вопроса о стратегии</h2>
+  <fieldset>
+    <label for="tried">Сколько вариантов правил и настроек вы перепробовали, прежде чем выбрали этот?</label>
+    <input id="tried" type="number" min="1" step="1" value="1" inputmode="numeric">
+    <p class="note" style="margin-top:6px">Считайте честно: другой индикатор, период или стоп — это новый вариант. Из ста случайных
+    вариантов около пяти выглядят прибыльными просто так, поэтому чем больше попыток, тем строже порог.</p>
+  </fieldset>
+  <fieldset>
+    <legend>Откуда эти сделки?</legend>
+    <label class="choice"><input type="radio" name="origin" value="history" checked>Из истории, на которой я подбирал правила</label>
+    <label class="choice"><input type="radio" name="origin" value="fresh">Из периода, которого стратегия не видела: правила были записаны раньше</label>
+  </fieldset>
+  <fieldset>
+    <label for="hold">Сколько обычно длится сделка?</label>
+    <select id="hold">
+      <option value="1">Меньше суток</option>
+      <option value="2">Несколько дней</option>
+      <option value="3">Одну-две недели</option>
+      <option value="6">До месяца</option>
+    </select>
+    <p class="note" style="margin-top:6px">От этого зависит, какие отрезки времени считать независимыми: сделки, открытые в один
+    период, часто выигрывают и проигрывают вместе.</p>
+  </fieldset>
+  <fieldset>
+    <label for="cost">Сколько вычесть с каждой сделки на комиссии и проскальзывание?</label>
+    <input id="cost" type="number" min="0" step="any" value="0" inputmode="decimal">
+    <p class="note" style="margin-top:6px">В тех же единицах, что и результат. Оставьте 0, если результат в файле уже после издержек.</p>
+  </fieldset>
+  <button type="button" class="primary" id="run">Проверить</button>
+</section>
+
+<section id="result" hidden aria-labelledby="say" aria-live="polite">
+  <div class="verdict" id="verdict">
+    <div class="bar"></div>
+    <div>
+      <div class="kind"><svg class="icon" id="v-icon" viewBox="0 0 20 20" aria-hidden="true"></svg><span id="v-kind"></span></div>
+      <p class="say" id="say"></p>
+      <p id="v-text"></p>
+      <p class="note" id="v-next"></p>
+    </div>
+  </div>
+
+  <div class="chart" id="c-luck">
+    <h3>Что даёт везение и где ваш результат</h3>
+    <p class="note" id="luck-sub"></p>
+    <div class="tip"></div>
+    <svg viewBox="0 0 840 250" role="img" aria-labelledby="luck-sub"></svg>
+    <details><summary>Показать числами</summary><table id="t-luck"></table></details>
+  </div>
+
+  <h2>Четыре проверки</h2>
+  <ul class="checks" id="checks"></ul>
+
+  <div class="chart" id="c-cum">
+    <h3>Накопленный результат по сделкам</h3>
+    <p class="note" id="cum-sub"></p>
+    <div class="tip"></div>
+    <svg viewBox="0 0 840 250" role="img" aria-labelledby="cum-sub"></svg>
+    <details><summary>Показать числами</summary><div class="scroll"><table id="t-cum"></table></div></details>
+  </div>
+
+  <div class="chart" id="c-blk">
+    <h3>Итог по периодам</h3>
+    <p class="note" id="blk-sub"></p>
+    <div class="legend"><span><i style="background:var(--pos)"></i>период в плюсе</span><span><i style="background:var(--neg)"></i>период в минусе</span></div>
+    <div class="tip"></div>
+    <svg viewBox="0 0 840 220" role="img" aria-labelledby="blk-sub"></svg>
+    <details><summary>Показать числами</summary><div class="scroll"><table id="t-blk"></table></div></details>
+  </div>
+
+  <section style="margin-top:36px">
+    <h2>Как это считается</h2>
+    <p>Время от первой до последней сделки делится на равные периоды. Результат каждого периода — сумма сделок, открытых в нём;
+    период без сделок считается нулём. Затем периоды 20 000 раз случайно пересобираются, и для каждой пересборки считается,
+    насколько её результат отклонился от вашего. Так получается картина того, что даёт чистое везение при таком же разбросе.</p>
+    <p>Порог — 5 %, делённые на число перепробованных вариантов. Положительный вердикт возможен только при 60 сделках и
+    17 периодах: на меньших данных такой расчёт ошибается слишком часто.</p>
+    <h2 style="margin-top:28px">Чего проверка не знает</h2>
+    <p>Она видит только ваш список. Она не знает об издержках, которых нет в файле, о сделках, которые вы не внесли, и о том,
+    сколько вариантов вы перепробовали на самом деле. Стратегии с редкими крупными потерями проверка переоценивает: в удачный
+    период таких потерь в списке просто нет. Вердикт «прошла» — не обещание прибыли: рынок меняется.</p>
+    <p class="note">Метод тот же, что в исследовательской фабрике дипломного проекта ARVEN: блочные итоги, бутстрап-t, поправка
+    Бонферрони на число попыток.</p>
+  </section>
+</section>
+</main>
+
+<script>
+/* core:start */
+const WEEK_MS = 7 * 24 * 3600 * 1000;
+const MIN_TRADES = 60, MIN_BLOCKS = 17, LOSS_ALPHA = 0.05, DRAWS = 20000, SEED = 7;
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function parseNumber(raw) {
+  if (raw == null) return NaN;
+  let s = String(raw).trim().replace(/[−–—]/g, '-').replace(/[\s  ']/g, '');
+  s = s.replace(/^[$€₽]/, '').replace(/(usdt|usd|сум|руб\.?|[%$€₽]|r)$/i, '');
+  let neg = false;
+  if (/^\(.+\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
+  const c = s.lastIndexOf(','), d = s.lastIndexOf('.');
+  if (c >= 0 && d >= 0) s = c > d ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  else if (c >= 0) s = s.indexOf(',') === c ? s.replace(',', '.') : s.replace(/,/g, '');
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(s)) return NaN;
+  const v = parseFloat(s);
+  return neg ? -v : v;
+}
+
+// Dates are read as plain calendar time (UTC): only the distances between trades matter here.
+function parseDate(raw, monthFirst) {
+  const s = String(raw == null ? '' : raw).trim();
+  let m;
+  if (/^\d{10}$/.test(s)) return +s * 1000;
+  if (/^\d{13}$/.test(s)) return +s;
+  if ((m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/)))
+    return Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  if ((m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/))) {
+    let d = +m[1], mo = +m[2], y = +m[3];
+    if (y < 100) y += 2000;
+    if (monthFirst || (mo > 12 && d <= 12)) { const t = d; d = mo; mo = t; }
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return NaN;
+    return Date.UTC(y, mo - 1, d, +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  }
+  return NaN;
+}
+
+function splitLine(line, delim) {
+  const out = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === delim) { out.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out.map(s => s.trim());
+}
+
+function parseTable(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim() !== '');
+  if (!lines.length) return { header: [], rows: [] };
+  const sample = lines.slice(0, 25);
+  let delim = null, best = 0;
+  for (const d of ['\t', ';', '|', ',']) {  // the delimiter that cuts the most lines into the same number (> 1) of cells
+    const by = {};
+    for (const l of sample) { const k = splitLine(l, d).length; if (k > 1) by[k] = (by[k] || 0) + 1; }
+    const score = Math.max(0, ...Object.values(by));
+    if (score > best && score >= 0.6 * sample.length) { best = score; delim = d; }
+  }
+  const cut = l => delim ? splitLine(l, delim) : (l.trim().match(/^(.*\S)\s+(\S+)$/) || [null, l.trim()]).slice(1);
+  let rows = lines.map(cut);
+  const isData = c => !isNaN(parseNumber(c)) || !isNaN(parseDate(c));
+  let header;
+  if (rows[0].some(isData)) header = rows[0].map((_, i) => 'Столбец ' + (i + 1));
+  else { header = rows[0]; rows = rows.slice(1); }
+  return { header, rows: rows.filter(r => r.length >= 2) };
+}
+
+function guessColumns(table) {
+  const n = table.header.length, rows = table.rows, total = Math.max(1, rows.length);
+  const share = (i, f) => rows.reduce((a, r) => a + (isNaN(f(r[i])) ? 0 : 1), 0) / total;
+  const dates = [], nums = [];
+  for (let i = 0; i < n; i++) {
+    if (share(i, v => parseDate(v)) >= 0.6) dates.push(i);  // not all: a totals row or a note must not hide the column
+    else if (share(i, parseNumber) >= 0.6) nums.push(i);
+  }
+  const name = i => String(table.header[i] || '').toLowerCase();
+  const date = dates.find(i => /open|entry|вход|откр/.test(name(i))) ?? dates[0] ?? -1;
+  const noise = /cum|накоп|balance|баланс|equity|price|цена|qty|contracts|size|объ[её]м|лот|run-?up|drawdown|просад|№|#|^id$|trade/;
+  const good = nums.filter(i => !noise.test(name(i)));
+  const pick = re => good.find(i => re.test(name(i)));
+  const result = pick(/net_?r|^r$|\br\b/) ?? pick(/(profit|прибыль|result|результат|pnl|p&l|итог).*%|%.*(profit|прибыль)/)
+    ?? pick(/profit|прибыль|result|результат|pnl|p&l|итог/) ?? good[good.length - 1] ?? nums[nums.length - 1] ?? -1;
+  let tradeNo = -1;
+  for (let i = 0; i < n; i++) if (/^(trade\s*(#|no\.?|number|id)|№\s*сделки|сделка\s*№|#|№)$/.test(name(i))) tradeNo = i;
+  return { date, result, tradeNo };
+}
+
+// One trade per row; a platform export with two rows per trade (entry row + exit row) is folded by its trade number.
+function buildTrades(table, cols) {
+  const firstBig = table.rows.some(r => { const m = String(r[cols.date] || '').match(/^(\d{1,2})[./-](\d{1,2})[./-]\d{2,4}/); return m && +m[1] > 12; });
+  const secondBig = table.rows.some(r => { const m = String(r[cols.date] || '').match(/^(\d{1,2})[./-](\d{1,2})[./-]\d{2,4}/); return m && +m[2] > 12; });
+  const monthFirst = secondBig && !firstBig;
+  const out = [], byNo = new Map();
+  let skipped = 0;
+  for (const r of table.rows) {
+    const t = parseDate(r[cols.date], monthFirst), v = parseNumber(r[cols.result]);
+    if (isNaN(t) || isNaN(v)) { skipped++; continue; }
+    if (cols.tradeNo >= 0 && String(r[cols.tradeNo] || '') !== '') {
+      const key = String(r[cols.tradeNo]), entry = r.some(c => /entry|вход|откр/i.test(String(c)));
+      const seen = byNo.get(key);
+      if (!seen) { const tr = { t, r: v }; byNo.set(key, tr); out.push(tr); }
+      else if (entry) seen.t = t;
+    } else out.push({ t, r: v });
+  }
+  out.sort((a, b) => a.t - b.t);
+  return { trades: out, skipped };
+}
+
+function blockTotals(trades, startMs, blocks, blockMs) {
+  const x = new Array(blocks).fill(0), n = new Array(blocks).fill(0);
+  for (const tr of trades) {
+    const k = Math.floor((tr.t - startMs) / blockMs);
+    if (k >= 0 && k < blocks) { x[k] += tr.r; n[k]++; }
+  }
+  return { totals: x, counts: n };
+}
+
+// Studentized bootstrap of the mean block total: the same test as arven.lab.evaluate.bootstrap_t.
+function bootstrapT(x, alpha, draws, seed) {
+  const g = x.length;
+  let mean = 0; for (const v of x) mean += v; mean = g ? mean / g : 0;
+  const out = { blocks: g, mean, se: 0, t: 0, pPos: 1, pNeg: 1, lower: null, upper95: null, crit: null, tStar: null };
+  if (g < 2) return out;
+  let ss = 0; for (const v of x) ss += (v - mean) * (v - mean);
+  const se = Math.sqrt(ss / (g - 1) / g);
+  const t = se > 0 ? mean / se : (mean > 0 ? Infinity : mean < 0 ? -Infinity : 0);
+  const rnd = mulberry32(seed), ts = new Float64Array(draws);
+  let ge = 0, le = 0;
+  for (let b = 0; b < draws; b++) {
+    let s = 0, s2 = 0;
+    for (let i = 0; i < g; i++) { const v = x[(rnd() * g) | 0]; s += v; s2 += v * v; }
+    const mb = s / g, vb = (s2 - g * mb * mb) / (g - 1), d = mb - mean;
+    const sb = vb > 1e-12 * (s2 / g + 1e-300) ? Math.sqrt(vb / g) : 0;
+    const tb = sb > 0 ? d / sb : (d > 1e-12 * Math.abs(mean) ? Infinity : d < -1e-12 * Math.abs(mean) ? -Infinity : 0);
+    ts[b] = tb;
+    if (tb >= t) ge++;
+    if (tb <= t) le++;
+  }
+  ts.sort();
+  const crit = ts[Math.min(draws - 1, Math.ceil((1 - alpha) * (draws - 1)))], qlo = ts[Math.floor(LOSS_ALPHA * (draws - 1))];
+  out.se = se; out.t = t; out.tStar = ts; out.crit = crit;
+  out.pPos = (1 + ge) / (draws + 1); out.pNeg = (1 + le) / (draws + 1);
+  out.lower = isFinite(crit) ? mean - crit * se : null;
+  out.upper95 = isFinite(qlo) ? mean - qlo * se : null;
+  return out;
+}
+
+// trades: [{t: ms, r: result}], sorted or not. opts: blockWeeks, tried, cost, fresh, draws, seed.
+function analyse(input, opts) {
+  const o = Object.assign({ blockWeeks: 1, tried: 1, cost: 0, fresh: false, draws: DRAWS, seed: SEED }, opts || {});
+  const trades = input.map(tr => ({ t: tr.t, r: tr.r - o.cost })).sort((a, b) => a.t - b.t);
+  const n = trades.length, alpha = 0.05 / Math.max(1, Math.floor(o.tried));
+  const res = { n, alpha, tried: Math.max(1, Math.floor(o.tried)), blockWeeks: o.blockWeeks, fresh: !!o.fresh, verdict: 'few' };
+  if (!n) return Object.assign(res, { blocks: 0, total: 0, mean: 0, trades });
+  const start = trades[0].t, end = trades[n - 1].t, blockMs = o.blockWeeks * WEEK_MS;
+  const blocks = Math.floor((end - start) / blockMs) + 1;
+  const bl = blockTotals(trades, start, blocks, blockMs);
+  const bt = bootstrapT(bl.totals, alpha, o.draws, o.seed);
+  let total = 0, wins = 0, peak = 0, dd = 0, cum = 0;
+  const curve = [];
+  for (const tr of trades) { total += tr.r; if (tr.r > 0) wins++; cum += tr.r; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); curve.push(cum); }
+  const mid = start + (end - start) / 2;
+  const half = [{ n: 0, total: 0 }, { n: 0, total: 0 }];
+  for (const tr of trades) { const h = half[tr.t <= mid ? 0 : 1]; h.n++; h.total += tr.r; }
+  const sorted = trades.map(tr => tr.r).sort((a, b) => b - a);
+  const top = Math.max(1, Math.ceil(n * 0.05));
+  let withoutTop = total; for (let i = 0; i < top; i++) withoutTop -= sorted[i];
+  let pillars = 0, left = total;
+  while (left > 0 && pillars < n) { left -= sorted[pillars]; pillars++; }
+  const enough = n >= MIN_TRADES && blocks >= MIN_BLOCKS;
+  let verdict = 'luck';
+  if (!enough) verdict = 'few';
+  else if (bt.pPos <= alpha) verdict = o.fresh ? 'passed' : 'candidate';
+  else if (bt.pNeg <= LOSS_ALPHA) verdict = 'loss';
+  return Object.assign(res, {
+    verdict, enough, start, end, blocks, blockTotals: bl.totals, blockCounts: bl.counts, emptyBlocks: bl.counts.filter(k => !k).length,
+    total, mean: total / n, winShare: wins / n, maxDrawdown: dd, curve, trades, half, top, withoutTop, pillars: total > 0 ? pillars : 0,
+    meanBlock: bt.mean, se: bt.se, t: bt.t, crit: bt.crit, pPos: bt.pPos, pNeg: bt.pNeg, lower: bt.lower, upper95: bt.upper95, tStar: bt.tStar,
+  });
+}
+
+// Demo data: fixed-risk trades that lose 1 R or win 1.6 R; `winShare` 0.385 is a strategy with no edge at all.
+function demoTrades(seed, count, winShare, days) {
+  const rnd = mulberry32(seed), out = [];
+  let t = Date.UTC(2025, 0, 6, 9, 0);
+  for (let i = 0; i < count; i++) {
+    t += -Math.log(1 - rnd()) * (days / count) * 24 * 3600 * 1000;
+    out.push({ t: Math.round(t / 60000) * 60000, r: rnd() < winShare ? 1.6 : -1 });
+  }
+  return out;
+}
+// "luck": no edge at all, yet +31 R in 14 months and p below 5 % - until the 20 tried variants are counted.
+const DEMO = {
+  luck: { seed: 27, count: 190, winShare: 0.385, days: 420, tried: 20, fresh: false },
+  edge: { seed: 2, count: 260, winShare: 0.47, days: 540, tried: 3, fresh: true },
+};
+/* core:end */
+</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const SVG = 'http://www.w3.org/2000/svg';
+const fmt = (v, d = 2) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toLocaleString('ru-RU', { minimumFractionDigits: d, maximumFractionDigits: d });
+const num = (v, d = 2) => v.toLocaleString('ru-RU', { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = p => p < 0.0001 ? 'меньше 0,01 %' : (p * 100).toLocaleString('ru-RU', { maximumFractionDigits: p < 0.01 ? 2 : 1 }) + ' %';
+const day = ms => new Date(ms).toLocaleDateString('ru-RU', { timeZone: 'UTC', day: '2-digit', month: '2-digit', year: 'numeric' });
+const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many; };
+const weeksWord = w => w === 1 ? 'неделе' : w + ' ' + plural(w, 'неделе', 'неделям', 'неделям');
+
+function el(parent, name, attrs, text) {
+  const e = document.createElementNS(SVG, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+function niceTicks(lo, hi, count) {
+  const span = hi - lo || 1, raw = span / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => span / s <= count) || raw;
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return out;
+}
+function niceRange(lo, hi, count) {  // the range widened to whole tick steps, and its ticks
+  const first = niceTicks(lo, hi, count), step = first.length > 1 ? first[1] - first[0] : 1;
+  const a = Math.floor(lo / step + 1e-9) * step, b = Math.ceil(hi / step - 1e-9) * step;
+  return [a, b, niceTicks(a, b, count + 2)];
+}
+function tipFor(box) {
+  const tip = box.querySelector('.tip');
+  return {
+    show(x, y, lines) {  // lines: [[strong, rest], ...] - text only, never markup from the data
+      tip.textContent = '';
+      lines.forEach(([strong, rest], i) => {
+        if (i) tip.appendChild(document.createElement('br'));
+        const b = document.createElement('b'); b.textContent = strong; tip.appendChild(b);
+        if (rest) tip.appendChild(document.createTextNode(' ' + rest));
+      });
+      const svg = box.querySelector('svg'), r = svg.getBoundingClientRect(), o = box.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+      tip.style.display = 'block';  // an SVG element has no offsetLeft: place the tip from the two bounding boxes
+      const half = tip.offsetWidth / 2 + 4, at = r.left - o.left + x / vb.width * r.width;
+      tip.style.left = Math.max(half, Math.min(box.clientWidth - half, at)) + 'px';
+      tip.style.top = (r.top - o.top + y / vb.height * r.height) + 'px';
+    },
+    hide() { tip.style.display = 'none'; },
+  };
+}
+function fillTable(table, head, rows) {
+  table.textContent = '';
+  const tr = table.insertRow();
+  head.forEach(h => { const th = document.createElement('th'); th.textContent = h; tr.appendChild(th); });
+  rows.forEach(r => { const row = table.insertRow(); r.forEach(c => { row.insertCell().textContent = c; }); });
+}
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// 1. What luck gives (the bootstrap distribution of the studentized mean) and where the observed result sits.
+function drawLuck(a) {
+  const box = $('c-luck'), svg = box.querySelector('svg'), tip = tipFor(box);
+  svg.textContent = '';
+  const W = 840, H = 250, L = 16, R = 16, T = 40, B = 36, pw = W - L - R, ph = H - T - B;
+  const ts = a.tStar, fin = v => isFinite(v);
+  const lo = Math.min(-4, fin(a.t) ? a.t - 1 : -4), hi = Math.max(4, fin(a.t) ? a.t + 1 : 4, fin(a.crit) ? a.crit + 1 : 4);
+  const bins = 48, step = (hi - lo) / bins, counts = new Array(bins).fill(0);
+  for (const v of ts) counts[Math.max(0, Math.min(bins - 1, Math.floor((Math.max(lo, Math.min(hi, v)) - lo) / step)))]++;
+  const top = Math.max(...counts), x = v => L + (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo) * pw, bw = pw / bins;
+  el(svg, 'line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, stroke: css('--axis') });
+  counts.forEach((c, i) => {
+    const h = c / top * ph, from = lo + i * step, tail = fin(a.t) && from + step > a.t;
+    const bar = el(svg, 'path', { d: `M${L + i * bw + 1},${T + ph} v${-Math.max(0, h - 3)} q0,-3 3,-3 h${bw - 8} q3,0 3,3 v${Math.max(0, h - 3)} z`,
+      fill: css(tail ? '--accent' : '--luck'), opacity: tail ? 0.55 : 1 });
+    const hit = el(svg, 'rect', { x: L + i * bw, y: T, width: bw, height: ph, fill: 'transparent', tabindex: 0, 'aria-label': `от ${num(from, 1)} до ${num(from + step, 1)}: ${c} пересборок` });
+    const on = () => { bar.setAttribute('opacity', 0.8); tip.show(L + (i + 0.5) * bw, T + ph - h, [[pct(c / ts.length), `пересборок от ${num(from, 1)} до ${num(from + step, 1)}`]]); };
+    const off = () => { bar.setAttribute('opacity', tail ? 0.55 : 1); tip.hide(); };
+    hit.addEventListener('pointerenter', on); hit.addEventListener('pointerleave', off); hit.addEventListener('focus', on); hit.addEventListener('blur', off);
+  });
+  niceTicks(lo, hi, 8).forEach(v => { el(svg, 'text', { x: x(v), y: H - B + 16, 'text-anchor': 'middle' }, num(v, 0)); });
+  el(svg, 'text', { x: W - R, y: H - 4, 'text-anchor': 'end' }, 'результат, делённый на свою погрешность');
+  const below = !fin(a.t) || !fin(a.crit) || a.t < a.crit;  // the result is left of the threshold
+  if (fin(a.crit)) {  // the threshold starts lower than the result's label row, so that label can never cross it
+    el(svg, 'line', { x1: x(a.crit), x2: x(a.crit), y1: T + 12, y2: T + ph, stroke: css('--ink-2'), 'stroke-width': 1 });
+    el(svg, 'text', { x: x(a.crit) + (below ? 6 : -6), y: T + 24, 'text-anchor': below ? 'start' : 'end' }, 'порог ' + num(a.crit, 2));
+  }
+  if (fin(a.t)) {
+    const left = below ? x(a.t) > L + 170 : x(a.t) > W - R - 170;
+    el(svg, 'line', { x1: x(a.t), x2: x(a.t), y1: T - 12, y2: T + ph, stroke: css('--accent'), 'stroke-width': 2, 'stroke-linecap': 'round' });
+    el(svg, 'circle', { cx: x(a.t), cy: T - 12, r: 5, fill: css('--accent'), stroke: css('--surface'), 'stroke-width': 2 });
+    el(svg, 'text', { x: x(a.t) + (left ? -10 : 10), y: T - 8, 'text-anchor': left ? 'end' : 'start', class: 'strong' }, 'ваш результат ' + num(a.t, 2));
+  }
+  $('luck-sub').textContent = `Серые столбцы — ${ts.length.toLocaleString('ru-RU')} пересборок ваших же периодов, в которых преимущества нет по построению. ` +
+    `Правее вашего результата оказалось ${pct(a.pPos)} пересборок.`;
+  fillTable($('t-luck'), ['Величина', 'Значение'], [
+    ['Средний итог периода', fmt(a.meanBlock, 3)], ['Его погрешность', num(a.se, 3)], ['Результат, делённый на погрешность', fin(a.t) ? num(a.t, 2) : '—'],
+    ['Порог для этой величины', fin(a.crit) ? num(a.crit, 2) : '—'], ['Доля пересборок не хуже вашего результата (p)', pct(a.pPos)],
+    ['Допустимая доля с учётом числа попыток', pct(a.alpha)], ['Нижняя граница среднего итога периода', a.lower == null ? '—' : fmt(a.lower, 3)]]);
+}
+
+// 2. Cumulative result, trade by trade, on a time axis.
+function drawCum(a) {
+  const box = $('c-cum'), svg = box.querySelector('svg'), tip = tipFor(box);
+  svg.textContent = '';
+  const W = 840, H = 250, L = 52, R = 86, T = 14, B = 30, pw = W - L - R, ph = H - T - B;
+  const tr = a.trades, ys = [0, ...a.curve], [lo, hi, ticks] = niceRange(Math.min(...ys), Math.max(...ys), 5), span = a.end - a.start || 1;
+  const x = t => L + (t - a.start) / span * pw, y = v => T + ph - (v - lo) / (hi - lo || 1) * ph;
+  ticks.forEach(v => {
+    el(svg, 'line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: css(v === 0 ? '--axis' : '--grid') });
+    el(svg, 'text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, num(v, 0));
+  });
+  const mid = a.start + span / 2;
+  el(svg, 'line', { x1: x(mid), x2: x(mid), y1: T, y2: T + ph, stroke: css('--grid') });
+  el(svg, 'text', { x: x(mid) + 6, y: T + 10 }, 'середина периода');
+  [a.start, mid, a.end].forEach((t, i) => el(svg, 'text', { x: x(t), y: H - 8, 'text-anchor': ['start', 'middle', 'end'][i] }, day(t)));
+  let d = `M${x(a.start)},${y(0)}`;
+  tr.forEach((p, i) => { d += ` L${x(p.t).toFixed(1)},${y(a.curve[i]).toFixed(1)}`; });
+  el(svg, 'path', { d: d + ` L${x(a.end)},${y(0)} Z`, fill: css('--accent'), opacity: 0.1 });
+  el(svg, 'path', { d, fill: 'none', stroke: css('--accent'), 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+  el(svg, 'circle', { cx: x(a.end), cy: y(a.total), r: 5, fill: css('--accent'), stroke: css('--surface'), 'stroke-width': 2 });
+  el(svg, 'text', { x: x(a.end) + 10, y: y(a.total) + 4, class: 'strong' }, fmt(a.total, 1));
+  const cross = el(svg, 'line', { y1: T, y2: T + ph, stroke: css('--ink-2'), visibility: 'hidden' });
+  const dot = el(svg, 'circle', { r: 5, fill: css('--accent'), stroke: css('--surface'), 'stroke-width': 2, visibility: 'hidden' });
+  const hit = el(svg, 'rect', { x: L, y: T, width: pw, height: ph, fill: 'transparent' });
+  hit.addEventListener('pointermove', e => {
+    const r = svg.getBoundingClientRect(), t = a.start + ((e.clientX - r.left) / r.width * W - L) / pw * span;
+    let i = 0, best = Infinity;
+    tr.forEach((p, k) => { const dist = Math.abs(p.t - t); if (dist < best) { best = dist; i = k; } });
+    cross.setAttribute('x1', x(tr[i].t)); cross.setAttribute('x2', x(tr[i].t)); cross.setAttribute('visibility', 'visible');
+    dot.setAttribute('cx', x(tr[i].t)); dot.setAttribute('cy', y(a.curve[i])); dot.setAttribute('visibility', 'visible');
+    tip.show(x(tr[i].t), y(a.curve[i]), [[fmt(a.curve[i], 2), 'накоплено к ' + day(tr[i].t)], [fmt(tr[i].r, 2), `сделка ${i + 1} из ${tr.length}`]]);
+  });
+  hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hide(); });
+  $('cum-sub').textContent = `${a.n} ${plural(a.n, 'сделка', 'сделки', 'сделок')} с ${day(a.start)} по ${day(a.end)}. ` +
+    `Наибольшая просадка от максимума: ${num(a.maxDrawdown, 1)}.`;
+  const shown = tr.slice(0, 500).map((p, i) => [String(i + 1), day(p.t), fmt(p.r, 2), fmt(a.curve[i], 2)]);
+  fillTable($('t-cum'), ['Сделка', 'Дата', 'Результат', 'Накоплено'], tr.length > 500 ? [...shown, ['…', `ещё ${tr.length - 500}`, '', '']] : shown);
+}
+
+// 3. Block totals: above or below zero.
+function drawBlocks(a) {
+  const box = $('c-blk'), svg = box.querySelector('svg'), tip = tipFor(box);
+  svg.textContent = '';
+  const W = 840, H = 220, L = 52, R = 16, T = 12, B = 28, pw = W - L - R, ph = H - T - B;
+  const xs = a.blockTotals, [lo, hi, ticks] = niceRange(Math.min(0, ...xs), Math.max(0, ...xs), 4), y = v => T + ph - (v - lo) / (hi - lo || 1) * ph;
+  const slot = pw / xs.length, bw = Math.max(1, Math.min(24, slot - 2)), blockMs = a.blockWeeks * WEEK_MS;
+  ticks.forEach(v => {
+    el(svg, 'line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: css(v === 0 ? '--axis' : '--grid') });
+    el(svg, 'text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, num(v, 0));
+  });
+  xs.forEach((v, i) => {
+    const cx = L + (i + 0.5) * slot, h = Math.abs(y(v) - y(0)), r = Math.min(4, bw / 2, h), up = v >= 0, x0 = cx - bw / 2;
+    const d = up ? `M${x0},${y(0)} v${-(h - r)} q0,${-r} ${r},${-r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z`
+                 : `M${x0},${y(0)} v${h - r} q0,${r} ${r},${r} h${bw - 2 * r} q${r},0 ${r},${-r} v${-(h - r)} z`;
+    const bar = h > 0 ? el(svg, 'path', { d, fill: css(up ? '--pos' : '--neg') }) : null;
+    const from = a.start + i * blockMs, label = `${day(from)} – ${day(from + blockMs - 1)}`;
+    const hit = el(svg, 'rect', { x: L + i * slot, y: T, width: slot, height: ph, fill: 'transparent', tabindex: 0, 'aria-label': `${label}: ${fmt(v, 2)}` });
+    const on = () => { if (bar) bar.setAttribute('opacity', 0.7); tip.show(cx, Math.min(y(v), y(0)), [[fmt(v, 2), label], [String(a.blockCounts[i]), plural(a.blockCounts[i], 'сделка', 'сделки', 'сделок')]]); };
+    const off = () => { if (bar) bar.setAttribute('opacity', 1); tip.hide(); };
+    hit.addEventListener('pointerenter', on); hit.addEventListener('pointerleave', off); hit.addEventListener('focus', on); hit.addEventListener('blur', off);
+  });
+  el(svg, 'text', { x: L, y: H - 6 }, day(a.start));
+  el(svg, 'text', { x: W - R, y: H - 6, 'text-anchor': 'end' }, day(a.end));
+  $('blk-sub').textContent = `${a.blocks} ${plural(a.blocks, 'период', 'периода', 'периодов')} по ${weeksWord(a.blockWeeks)}; ` +
+    `без сделок: ${a.emptyBlocks}. Именно эти итоги сравниваются с везением.`;
+  fillTable($('t-blk'), ['Период', 'Сделок', 'Итог'], xs.map((v, i) => [`${day(a.start + i * blockMs)} – ${day(a.start + (i + 1) * blockMs - 1)}`, String(a.blockCounts[i]), fmt(v, 2)]));
+}
+
+const ICONS = {
+  ok: ['--good', 'M4 10.5l4 4 8-9'], warn: ['--warn', 'M10 3l8 14H2zM10 8v4M10 14.6v.4'], bad: ['--crit', 'M5 5l10 10M15 5L5 15'],
+  flat: ['--ink-2', 'M4 8h12M4 12h12'],
+};
+function icon(svg, kind) {
+  svg.textContent = '';
+  el(svg, 'path', { d: ICONS[kind][1], fill: 'none', stroke: css(ICONS[kind][0]), 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+}
+const VERDICTS = {
+  few: ['warn', 'Данных недостаточно', 'Данных мало'],
+  luck: ['flat', 'Преимущество не найдено', 'Не отличимо от везения'],
+  loss: ['bad', 'Результат отрицательный', 'Стратегия убыточна'],
+  candidate: ['warn', 'Проверка на той же истории', 'Кандидат, а не доказательство'],
+  passed: ['ok', 'Проверка на новых данных', 'Проверку прошла'],
+};
+
+function render(a) {
+  const [ic, kind, say] = VERDICTS[a.verdict];
+  $('verdict').dataset.kind = a.verdict;
+  icon($('v-icon'), ic); $('v-kind').textContent = kind; $('say').textContent = say;
+  const many = a.tried > 1 ? ` С учётом ${a.tried} ${plural(a.tried, 'варианта', 'вариантов', 'вариантов')}, которые вы перепробовали, допустимо не больше ${pct(a.alpha)}.` : ' Допустимо не больше 5 %.';
+  const text = {
+    few: `Для вывода нужно не меньше ${MIN_TRADES} сделок и ${MIN_BLOCKS} периодов по ${weeksWord(a.blockWeeks)}. У вас ${a.n} ${plural(a.n, 'сделка', 'сделки', 'сделок')} и ${a.blocks} ${plural(a.blocks, 'период', 'периода', 'периодов')}.`,
+    luck: `Чистое везение даёт такой результат или лучше в ${pct(a.pPos)} случаев.${many}`,
+    loss: `Итог ${fmt(a.total, 1)} за ${a.n} ${plural(a.n, 'сделку', 'сделки', 'сделок')}: такой минус трудно объяснить невезением (${pct(a.pNeg)} случаев).`,
+    candidate: `Везение даёт такой результат или лучше только в ${pct(a.pPos)} случаев.${many} Но сделки взяты из той же истории, на которой подбирались правила, а подбор сам создаёт красивый результат.`,
+    passed: `Везение даёт такой результат или лучше только в ${pct(a.pPos)} случаев.${many} Правила были записаны до этих сделок, поэтому подгонкой результат не объяснить.`,
+  }[a.verdict];
+  $('v-text').textContent = text;
+  $('v-next').textContent = {
+    few: 'Продолжайте записывать сделки и вернитесь, когда их станет больше.',
+    luck: 'Это не значит, что стратегия плохая: на таких данных её нельзя отличить от случайной. Больше сделок или более длинный период дадут более точный ответ.',
+    loss: 'Проверьте, учтены ли издержки дважды, и не продолжайте торговать по этим правилам реальными деньгами.',
+    candidate: 'Запишите правила, ничего в них не меняйте и проверьте на сделках, которых стратегия ещё не видела.',
+    passed: 'Это не обещание прибыли: рынок меняется, а издержки на реальном счёте бывают выше расчётных.',
+  }[a.verdict];
+
+  const list = $('checks');
+  list.textContent = '';
+  const check = (ok, title, detail) => {
+    const li = document.createElement('li'), svg = document.createElementNS(SVG, 'svg'), div = document.createElement('div');
+    svg.setAttribute('class', 'icon'); svg.setAttribute('viewBox', '0 0 20 20'); svg.setAttribute('aria-hidden', 'true');
+    li.appendChild(svg); icon(svg, ok ? 'ok' : 'warn');
+    const h = document.createElement('h3'), p = document.createElement('p');
+    h.textContent = title; p.textContent = detail; div.appendChild(h); div.appendChild(p); li.appendChild(div); list.appendChild(li);
+  };
+  check(a.enough, a.enough ? 'Данных достаточно' : 'Данных мало',
+    `${a.n} ${plural(a.n, 'сделка', 'сделки', 'сделок')} и ${a.blocks} ${plural(a.blocks, 'период', 'периода', 'периодов')}; нужно не меньше ${MIN_TRADES} и ${MIN_BLOCKS}.`);
+  check(a.pPos <= a.alpha, a.pPos <= a.alpha ? 'Результат выше порога везения' : 'Результат не выше порога везения',
+    `Везение даёт столько же или больше в ${pct(a.pPos)} случаев; порог ${pct(a.alpha)}` + (a.tried > 1 ? ` (5 %, делённые на ${a.tried}).` : '.'));
+  check(a.half[1].total > 0, a.half[1].total > 0 ? 'Вторая половина периода в плюсе' : 'Вторая половина периода не в плюсе',
+    `Первая половина: ${fmt(a.half[0].total, 1)} за ${a.half[0].n} ${plural(a.half[0].n, 'сделку', 'сделки', 'сделок')}. Вторая: ${fmt(a.half[1].total, 1)} за ${a.half[1].n}. Подогнанная стратегия обычно слабеет со временем.`);
+  check(a.withoutTop > 0, a.withoutTop > 0 ? 'Результат не держится на нескольких сделках' : 'Результат держится на нескольких сделках',
+    `Без ${a.top} лучших ${plural(a.top, 'сделки', 'сделок', 'сделок')} (5 %) итог ${fmt(a.withoutTop, 1)}.` +
+    (a.pillars ? ` Весь плюс исчезает, если убрать ${a.pillars} ${plural(a.pillars, 'лучшую сделку', 'лучшие сделки', 'лучших сделок')} из ${a.n}.` : ''));
+
+  $('result').hidden = false;
+  $('c-luck').hidden = !a.tStar;  // a single period: there is nothing to reshuffle, so no picture of luck
+  if (a.tStar) drawLuck(a);
+  drawCum(a); drawBlocks(a);
+  $('result').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+}
+
+let table = { header: [], rows: [] };
+function readSource() {
+  table = parseTable($('src').value);
+  const st = $('status'), cols = guessColumns(table);
+  st.className = 'note';
+  $('cols').hidden = !table.rows.length;
+  if (!table.rows.length) { st.textContent = ''; return; }
+  for (const [id, pickd] of [['col-date', cols.date], ['col-res', cols.result]]) {
+    const sel = $(id); sel.textContent = '';
+    table.header.forEach((h, i) => { const o = document.createElement('option'); o.value = i; o.textContent = h || 'Столбец ' + (i + 1); sel.appendChild(o); });
+    if (pickd >= 0) sel.value = pickd;
+  }
+  describe(cols.tradeNo);
+  $('col-date').onchange = $('col-res').onchange = () => describe(cols.tradeNo);
+}
+function current(tradeNo) {
+  return buildTrades(table, { date: +$('col-date').value, result: +$('col-res').value, tradeNo });
+}
+function describe(tradeNo) {
+  const st = $('status'), b = current(tradeNo);
+  $('run').dataset.tradeNo = tradeNo;
+  if (!b.trades.length) { st.className = 'bad'; st.textContent = 'Не удалось прочитать сделки: выберите столбец с датой и столбец с числовым результатом.'; return; }
+  st.className = 'note';
+  st.textContent = `Прочитано: ${b.trades.length} ${plural(b.trades.length, 'сделка', 'сделки', 'сделок')} с ${day(b.trades[0].t)} по ${day(b.trades[b.trades.length - 1].t)}.` +
+    (b.skipped ? ` Пропущено строк без даты или результата: ${b.skipped}.` : '');
+}
+function run() {
+  if (!table.rows.length) readSource();
+  const b = table.rows.length ? current(+($('run').dataset.tradeNo || -1)) : { trades: [] };
+  if (!b.trades.length) {
+    $('status').className = 'bad';
+    $('status').textContent = 'Сначала вставьте таблицу сделок: в каждой строке нужны дата и результат.';
+    $('src').focus();
+    return;
+  }
+  render(analyse(b.trades, {
+    blockWeeks: +$('hold').value, tried: +$('tried').value || 1, cost: +$('cost').value || 0,
+    fresh: document.querySelector('input[name=origin]:checked').value === 'fresh',
+  }));
+}
+function demo(kind) {
+  const d = DEMO[kind], tr = demoTrades(d.seed, d.count, d.winShare, d.days);
+  $('src').value = 'дата;результат в R\n' + tr.map(p => new Date(p.t).toISOString().slice(0, 16).replace('T', ' ') + ';' + String(p.r).replace('.', ',')).join('\n');
+  $('tried').value = d.tried;
+  document.querySelector(`input[name=origin][value=${d.fresh ? 'fresh' : 'history'}]`).checked = true;
+  $('hold').value = '1'; $('cost').value = 0;
+  readSource(); run();
+}
+let timer = 0;
+$('src').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(readSource, 250); });
+$('file').addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => { $('src').value = String(reader.result); readSource(); };
+  reader.readAsText(f);
+});
+$('run').addEventListener('click', run);
+$('demo-luck').addEventListener('click', () => demo('luck'));
+$('demo-edge').addEventListener('click', () => demo('edge'));
+</script>
+</body>
+</html>
