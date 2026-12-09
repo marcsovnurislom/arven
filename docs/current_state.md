@@ -1,5 +1,33 @@
 # ARVEN — Current state
 
+## Forward verdict redesigned, "today" section, S7-crypto decision, strategy-check page (2026-12-09)
+
+Owner approved items 1, 2, 3 and 5 of the improvement list ("da, delay 1 i 2 3 i 5"). Spec: docs/stage_lab.md §14–§17.
+
+* **Forward verdict (§14).** The old rule gave a verdict every night; simulation showed it confirmed a no-edge strategy
+  7 times more often than claimed, and its percentile bootstrap was 2–6 times too liberal on its own. Changed before any
+  verdict existed (no post-registration trades yet):
+  * one **lead** hypothesis per idea; the other registered variants are "secondary" (shown, never judged);
+  * looks only at 26 / 39 / 52 / 78 / 104 weeks after registration, held only with >= 17 whole blocks; a held look is written to the ledger and never recomputed;
+  * evidence = block totals by arm time (block 1 week for S7 filters, 1 + ceil(hold / 168 h) weeks for entries), studentized bootstrap (50 000 draws);
+  * error budget 0.05 per list for ever, shared by slots 0.05 / (i (i + 1)); tail-risk ideas (funding carry) three times stricter;
+  * a hypothesis under 2.5 trades a month is withdrawn as untestable and takes no slot.
+* **State of the real ledger (data/lab/ledger.jsonl, run 2026-12-09):**
+  * leads: `donchian` N=480 hold 240 long crypto (looks at weeks 52, 78, 104; first 2027-12-18) and `funding_carry_b` always 30 d (one look, 2029-01-05);
+  * 7 secondary carry variants; watch list 4 testable (first looks 2027-07-09 .. 2027-09-11), 3 withdrawn as untestable.
+* **Power (verdict_design_sim.py power).** If the future looked like validation: slow trend confirmed with probability 15 % / 37 % / 55 % by its three looks. Carry earned +0.06 % a month in the seen forward period against +0.52 % in validation.
+* **"What the candidates do today" (§15).** `src/arven/lab/today.py`: paper positions per market (open / opening / flat with the entry condition) and history per period in % of capital with a buy-and-hold baseline. Shown in the nightly report for leads and watched entries. Not signals; nothing goes to Telegram.
+* **S7 on crypto is not a candidate (§16, owner).** Negative in development, validation and forward. Trades still exported (the lab needs them). The report shows S7 by market class every night. `config/live.yaml` unchanged; the live loop stays OFF.
+* **Strategy-check page (§17).** `tools/strategy_check.html` (+ a copy on the Desktop): anyone pastes a trade list and gets "edge or luck" by the lab's own method, offline.
+* **Tests:** tests/lab 64 (test_lab.py, test_lab_entries.py, test_strategy_check.py - the last runs the page's JavaScript under Node and compares it with arven.lab.evaluate).
+* **Not done, by choice:** item 4 (more independent markets from Dukascopy) was not approved.
+
+## Watch list: owner additions (2026-12-09)
+
+* A proposal with `watch: true` in `config/lab/proposals.yaml` joins the watch list on the first lab run that sees it (`watch` event with `added: owner`). It is judged only on trades after that time, at 0.05 / K_w; K_w grows by one per addition. See docs/stage_lab.md §10.
+* First addition (owner, 2026-12-09): `[s7_v2] only market_class = metals / fx`. It was noticed on live paper trades (forward period 2026-07-01..12-09, s7_v2: crypto −33.8 R over 164 trades, metals + FX +16.5 R over 44) after the numbers were seen, so past trades do not count as evidence. It fails stage A on development: n 111, +0.065 R vs −0.090 R for the rest, p 0.115.
+* Code: `Rule.watch` in `src/arven/lab/hypotheses.py` (not part of the spec or id) and the owner-addition step in `src/arven/lab/pipeline.py`. Test: `tests/lab/test_lab_entries.py`.
+
 ## Live loop memory leak: diagnosed, guarded by a self-restart (2026-12-08)
 
 * **Probe:** `run_live_tick` for BTC, run repeatedly in one process with no Telegram.

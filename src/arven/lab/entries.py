@@ -212,16 +212,20 @@ def trade_row(m: Market, i: int, side: int, hold: int) -> dict[str, Any] | None:
     entry, exit_ = m.o[e], m.o[x]
     scale = entry / m.atr[i]
     gross = side * (exit_ / entry - 1)
-    net = (gross - _cost_frac(m, i) - _funding_frac(m, entry_ms, exit_ms, side)) * scale
+    frac = gross - _cost_frac(m, i) - _funding_frac(m, entry_ms, exit_ms, side)  # net result as a fraction of the notional
     return {"key": f"{m.name}|{i}|{side}", "period": period, "arm_ms": int(m.t[i] + H1), "entry_ms": entry_ms,
-            "exit_ms": exit_ms, "net_r": float(net), "stress_extra_r": float(_cost_frac(m, i, stress=True) * scale),
-            "market": m.name, "market_class": m.klass, "side_i": side, "hold": hold}
+            "exit_ms": exit_ms, "net_r": float(frac * scale), "stress_extra_r": float(_cost_frac(m, i, stress=True) * scale),
+            "market": m.name, "market_class": m.klass, "side_i": side, "hold": hold, "net_pct": float(frac * 100)}
 
 
-def simulate(m: Market, idx: np.ndarray, sides: np.ndarray, hold: int) -> list[dict[str, Any]]:
-    """One position at a time: a signal is taken only if its entry bar is at or after the previous exit bar."""
+def simulate(m: Market, idx: np.ndarray, sides: np.ndarray, hold: int,
+             pending: list[tuple[int, int]] | None = None) -> list[dict[str, Any]]:
+    """One position at a time: a signal is taken only if its entry bar is at or after the previous exit bar.
+    ``pending`` (optional) receives (signal bar, side) of the one trade that is open now: the first free signal whose
+    exit bar is still ahead. Every later signal falls inside its holding time, so the closed trades are the same."""
     rows = []
     free_from = -1
+    n = len(m.t)
     for i, s in zip(idx.tolist(), sides.tolist(), strict=True):
         if i + 1 < free_from:
             continue
@@ -229,6 +233,10 @@ def simulate(m: Market, idx: np.ndarray, sides: np.ndarray, hold: int) -> list[d
         if r is not None:
             rows.append(r)
             free_from = i + 1 + hold
+        elif (pending is not None and i + 1 + hold >= n and np.isfinite(m.atr[i]) and m.atr[i] > 0
+              and m.period_of(int(m.t[i] + H1)) is not None):
+            pending.append((i, int(s)))
+            break
     return rows
 
 
@@ -258,14 +266,16 @@ def spot_open_at(m: Market, ms: int) -> float | None:
     return float(m.spot_o[k]) if k < len(m.spot_t) and int(m.spot_t[k]) == ms else None
 
 
-def carry_rows(m: Market, variant: str, thr: float, days: int, basis: bool = False) -> list[dict[str, Any]]:
+def carry_rows(m: Market, variant: str, thr: float, days: int, basis: bool = False,
+               pending: list[tuple[int, int]] | None = None) -> list[dict[str, Any]]:
     """Delta-neutral funding carry on one perpetual: long spot + short perp. A hold enters at the first bar opening at or
     after the decision time and exits ``days`` later; it earns every funding rate in (entry, exit] (the short receives a
     positive rate) and pays 2 sides on each leg. Basis change is NOT modelled (no spot prices stored). R = 1 % notional.
     ``variant`` "always": re-enter right after each exit; "high": enter only when the mean of the last 9 known rates
     (3 days) is above ``thr``, decided at each rate's availability.
     ``basis=True`` (section 12): the hedge's price P&L is added - (spot exit / spot entry - 1) - (perp exit / perp entry - 1),
-    equal notionals, opens of the entry and exit bars; a hold without both spot bars is not scored."""
+    equal notionals, opens of the entry and exit bars; a hold without both spot bars is not scored.
+    ``pending`` (optional) receives (funding index, entry bar) of the hold that is open now (its exit bar is ahead)."""
     if len(m.f_rate) < 20:
         return []
     perp_side = m.costs.side_bps
@@ -278,8 +288,18 @@ def carry_rows(m: Market, variant: str, thr: float, days: int, basis: bool = Fal
         if variant == "high" and m.f_rate[j - 8:j + 1].mean() <= thr:
             continue
         e = int(np.searchsorted(m.t, m.f_avail[j], side="left"))
-        if e < free_from or e + hold >= len(m.t):
+        if e < free_from:
             continue
+        if e + hold >= len(m.t):
+            if pending is None:
+                continue
+            entry_ms = int(m.t[e]) if e < len(m.t) else int(m.t[-1] + H1)
+            # the spot bar of the entry: missing for good (the spot series already passed that hour) or just not downloaded yet
+            no_spot = basis and e < len(m.t) and (len(m.spot_t) == 0 or (entry_ms <= int(m.spot_t[-1]) and spot_open_at(m, entry_ms) is None))
+            if m.period_of(entry_ms) is None or no_spot:  # the full series would skip this hold too
+                continue
+            pending.append((j, e))
+            break
         x = e + hold
         entry_ms, exit_ms = int(m.t[e]), int(m.t[x])
         period = m.period_of(entry_ms)
@@ -295,7 +315,7 @@ def carry_rows(m: Market, variant: str, thr: float, days: int, basis: bool = Fal
             earned += (sx / se - 1) - (m.o[x] / m.o[e] - 1)
         rows.append({"key": f"{m.name}|carry{'b' if basis else ''}|{e}", "period": period, "arm_ms": int(m.f_avail[j]), "entry_ms": entry_ms,
                      "exit_ms": exit_ms, "net_r": (earned - cost) * 100, "stress_extra_r": stress * 100,
-                     "market": m.name, "market_class": m.klass, "side_i": -1, "hold": hold})
+                     "market": m.name, "market_class": m.klass, "side_i": -1, "hold": hold, "net_pct": (earned - cost) * 100})
         free_from = x
     return rows
 

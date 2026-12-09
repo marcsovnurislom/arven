@@ -56,3 +56,7 @@ class Ledger:
     def watched(self) -> dict[str, dict[str, Any]]:
         """id -> its watch-list event (docs/stage_lab.md section 10)."""
         return {e["id"]: e for e in self.events if e["stage"] == "watch"}
+
+    def stage_map(self, stage: str) -> dict[str, dict[str, Any]]:
+        """id -> its (latest) event of ``stage``; for the once-per-hypothesis stages "lead" and "watch_plan" (section 14)."""
+        return {e["id"]: e for e in self.events if e["stage"] == stage}

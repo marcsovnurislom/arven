@@ -36,6 +36,7 @@ class Rule:
     action: str  # "only" | "exclude"
     source: str = "g1"
     note: str = ""
+    watch: bool = False  # owner asked to put it on the watch list (section 10); not part of the spec or id
 
     def __post_init__(self) -> None:
         if self.action not in ("only", "exclude"):
@@ -72,7 +73,8 @@ def rule_from_dict(d: dict[str, Any], source: str) -> Rule:
     scope = d.get("scope", ALL)
     scope_t = (scope,) if isinstance(scope, str) else tuple(scope)
     where = tuple((f, (v,) if isinstance(v, str) else tuple(v)) for f, v in d["where"].items())
-    return Rule(scope=scope_t, where=where, action=d.get("action", "only"), source=source, note=d.get("note", ""))
+    return Rule(scope=scope_t, where=where, action=d.get("action", "only"), source=source, note=d.get("note", ""),
+                watch=bool(d.get("watch", False)))
 
 
 @dataclass(frozen=True)

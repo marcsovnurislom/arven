@@ -172,7 +172,8 @@ def main() -> int:
     for h in hyps:
         seen.setdefault(h.id, h)
     ledger = Ledger.load(LAB / "ledger.jsonl")
-    summary = pipeline.run(rows, list(seen.values()), ledger, now_ms, commit, world=world, prehistory_world=build_prehistory())
+    summary = pipeline.run(rows, list(seen.values()), ledger, now_ms, commit, world=world, prehistory_world=build_prehistory(),
+                           periods=splits())
     summary |= {"time_ms": now_ms, "commit": commit, "seconds": round(time.time() - t0, 1)}
     (LAB / "last_run.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     page = report.render(summary, ledger, now_ms, info)
@@ -183,9 +184,10 @@ def main() -> int:
             (desk / "ARVEN_Lab_report.html").write_text(page, encoding="utf-8")
     c = summary["counts"]
     print(f"lab run: rows {summary['rows']}, hypotheses {len(seen)} (new {c['new']}), M={summary['m_total']}, "
-          f"A pass {c['A_pass']}, B pass {c['B_pass']}, C pass {c['C_pass']}, incubating {summary['k_total']}, {summary['seconds']} s")
+          f"A pass {c['A_pass']}, B pass {c['B_pass']}, C pass {c['C_pass']}, ideas incubating {summary['k_total']} "
+          f"({summary['k_registered']} variants), watch list {summary['k_watch']}, {summary['seconds']} s")
     for x in summary["incubating"]:
-        print(f"  {x['status']:9s} n={x.get('n', 0):4d} mean={x.get('mean_r') or 0:+.3f}  {x['describe']}")
+        print(f"  {x['status']:9s} {x.get('role', ''):9s} n={x.get('n', 0):4d} mean={x.get('mean_r') or 0:+.3f}  {x['describe']}")
     return 0
 
 

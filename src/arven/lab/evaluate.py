@@ -2,8 +2,8 @@
 
 Stage A (development): enough kept trades, kept mean > 0, and kept-minus-rest significant at a Bonferroni level over
 every hypothesis ever checked. Stage B (validation, once): kept mean > 0 also under stress costs and above the 95th
-percentile of random selections of the same size. Stage C (already-seen forward): not negative. Incubation (forward
-trades armed after registration): supported / retired / running by a bootstrap interval of the mean.
+percentile of random selections of the same size. Stage C (already-seen forward): not negative. The forward verdict
+(trades armed after registration, section 14): a few calendar looks fixed in advance, block totals, studentized bootstrap.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ SEED = 7
 A_MIN, A_ALPHA = 100, 0.05
 B_MIN, B_DRAWS = 50, 2000
 C_MIN = 20
-INC_SUPPORT_MIN, INC_FUTILITY_MIN, INC_MAX, INC_ALPHA, INC_BOOT = 60, 30, 300, 0.05, 4000
 
 
 def _mean(x: np.ndarray) -> float | None:
@@ -131,33 +130,103 @@ def stage_p(r: np.ndarray, weeks: np.ndarray, k_total: int, control_p95: float) 
             "control_p95": None if not np.isfinite(control_p95) else control_p95}
 
 
-def bootstrap_bounds(x: np.ndarray, lower_q: float, upper_q: float, draws: int = INC_BOOT, seed: int = SEED,
-                     groups: np.ndarray | None = None) -> tuple[float, float]:
-    """Bootstrap interval of the mean; with ``groups`` whole clusters (weeks) are resampled, not single trades."""
-    rng = np.random.default_rng(seed)
-    if groups is None:
-        means = x[rng.integers(0, len(x), size=(draws, len(x)))].mean(axis=1)
-    else:
-        _, inv = np.unique(groups, return_inverse=True)
-        g = inv.max() + 1
-        sums, cnts = np.bincount(inv, weights=x, minlength=g), np.bincount(inv, minlength=g).astype(float)
-        pick = rng.integers(0, g, size=(draws, g))
-        means = sums[pick].sum(axis=1) / cnts[pick].sum(axis=1)
-    return float(np.quantile(means, lower_q)), float(np.quantile(means, upper_q))
+# --- the forward verdict (docs/stage_lab.md section 14) -------------------------------------------------------------
+#
+# Until 2026-12-09 a verdict was computed every night once 60 trades had closed. Looking that often lets luck through:
+# on trades with no edge the old rule said SUPPORTED about 7 times more often than its level claimed
+# (scripts/lab/verdict_design_sim.py peek). Now a verdict exists only at a few calendar looks fixed at registration.
+
+LOOK_WEEKS = (26, 39, 52, 78, 104)  # weeks after registration at which a verdict may be given; nothing is decided in between
+MIN_BLOCKS = 17  # a look with fewer independent blocks is not held at all: it would take a share of the level and almost
+#                   never confirm (verdict_design_sim.py power: with 17 the chance to confirm a real edge is higher at every date)
+LIST_ALPHA = 0.05  # chance of one false confirmation EVER in one list (incubation / watch list), shared out by alpha_slots
+BT_DRAWS = 50_000
+SUPPORT_MIN_TRADES, RETIRE_MIN_TRADES, RETIRE_ALPHA = 60, 30, 0.05
+MIN_RATE_PER_MONTH = 2.5  # slower than this cannot collect 60 trades by the last look (24 months): not testable
+MONTH_MS = int(30.4375 * 24 * 3_600_000)
+S7_GRACE_MS = 31 * 24 * 3_600_000  # S7 trades: 99.6 % close within 31 days of their setup (measured 2026-12-09, 31 694 trades)
+TAIL_FACTOR = 3.0  # ideas that earn a little often and can lose a lot rarely are judged at a level this many times stricter:
+#                    on such results (left-skewed) the test says "edge" about 3 times too often (verdict_design_sim.py size)
 
 
-def incubation(kept: np.ndarray, k_total: int, weeks: np.ndarray | None = None) -> dict[str, Any]:
-    """Verdict on forward trades armed after registration: SUPPORTED / RETIRED / RUNNING (week-clustered bootstrap)."""
-    n = len(kept)
-    out: dict[str, Any] = {"n": int(n), "mean_r": _mean(kept), "total_r": float(kept.sum()) if n else 0.0, "status": "RUNNING"}
-    if n < INC_FUTILITY_MIN:
+def alpha_slots(used: int, batch: int, total: float = LIST_ALPHA) -> float:
+    """The share of ``total`` for ONE member of a batch of ``batch`` hypotheses joining a list that already gave out
+    ``used`` slots. Slot i is worth total / (i (i + 1)); all slots of all future hypotheses sum to ``total``, so the
+    chance of a false confirmation stays under it however many are added later. A batch shares its slots equally."""
+    if batch <= 0:
+        return 0.0
+    return total * (1 / (used + 1) - 1 / (used + batch + 1)) / batch
+
+
+def block_weeks(hold_hours: float | None) -> int:
+    """Length of one evidence block: trades armed in different blocks should hardly overlap in time. S7 trades (no fixed
+    holding time, median under a day): 1 week. An entry held H hours: 1 + ceil(H / 168) weeks."""
+    return 1 if not hold_hours else 1 + math.ceil(hold_hours / 168)
+
+
+def usable_looks(block: int) -> list[int]:
+    """The look weeks that hold at least MIN_BLOCKS whole blocks; the hypothesis's level is split over these only."""
+    return [w for w in LOOK_WEEKS if w // block >= MIN_BLOCKS]
+
+
+def block_totals(net: np.ndarray, arm_ms: np.ndarray, start_ms: int, blocks: int, block: int = 1) -> np.ndarray:
+    """Sum of net R of the trades armed in each of the first ``blocks`` blocks of ``block`` weeks after ``start_ms``.
+    A block without trades is 0: it is part of the strategy's result, not a gap."""
+    k = (np.asarray(arm_ms, dtype=np.int64) - start_ms) // (block * WEEK_MS)
+    ok = (k >= 0) & (k < blocks)
+    return np.bincount(k[ok], weights=np.asarray(net, dtype=float)[ok], minlength=blocks).astype(float)
+
+
+def bootstrap_t(x: np.ndarray, alpha: float, draws: int = BT_DRAWS, seed: int = SEED) -> dict[str, Any]:
+    """Studentized bootstrap of the mean of block totals (resampling whole blocks). Unlike a plain t-test it keeps its
+    level when the results are skewed - a few large wins (trend) or a few large losses (carry).
+    ``p_pos`` / ``p_neg``: one-sided p that the mean is above / below zero; ``lower``: the (1 - alpha) lower bound of
+    the mean block total; ``upper95``: its 95 % upper bound."""
+    x = np.asarray(x, dtype=float)
+    g = len(x)
+    mean = float(x.mean()) if g else 0.0
+    out: dict[str, Any] = {"blocks": int(g), "mean_block": mean, "p_pos": 1.0, "p_neg": 1.0, "lower": None, "upper95": None}
+    if g < 2:
         return out
-    alpha = INC_ALPHA / max(1, k_total)
-    low, _ = bootstrap_bounds(kept, alpha, 0.5, groups=weeks)
-    _, high90 = bootstrap_bounds(kept, 0.05, 0.95, groups=weeks)
-    out |= {"lower_bound": low, "alpha": alpha, "upper90": high90}
-    if n >= INC_SUPPORT_MIN and low > 0:
-        out["status"] = "SUPPORTED"
-    elif high90 < 0 or n >= INC_MAX:
-        out["status"] = "RETIRED"
+    se = float(x.std(ddof=1)) / math.sqrt(g)
+    t_obs = mean / se if se > 0 else (math.inf if mean > 0 else -math.inf if mean < 0 else 0.0)
+    rng = np.random.default_rng(seed)
+    t_star = np.empty(draws)
+    step = max(1, 4_000_000 // g)
+    for a in range(0, draws, step):
+        xb = x[rng.integers(0, g, size=(min(step, draws - a), g))]
+        d = xb.mean(axis=1) - mean
+        sb = xb.std(axis=1, ddof=1) / math.sqrt(g)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = d / sb
+        t_star[a:a + len(d)] = np.where(sb > 0, t, np.where(d > 0, np.inf, np.where(d < 0, -np.inf, 0.0)))
+    out["p_pos"] = float((1 + (t_star >= t_obs).sum()) / (draws + 1))
+    out["p_neg"] = float((1 + (t_star <= t_obs).sum()) / (draws + 1))
+    q_hi = float(np.quantile(t_star, 1 - alpha, method="higher"))
+    q_lo = float(np.quantile(t_star, RETIRE_ALPHA, method="lower"))
+    out["lower"] = mean - q_hi * se if math.isfinite(q_hi) else None
+    out["upper95"] = mean - q_lo * se if math.isfinite(q_lo) else None
     return out
+
+
+def look_result(net: np.ndarray, arm_ms: np.ndarray, exit_ms: np.ndarray, start_ms: int, week: int, block: int, alpha: float,
+                grace_ms: int, last: bool) -> dict[str, Any]:
+    """One calendar look: the trades armed in the first ``week // block`` whole blocks after ``start_ms`` that closed by
+    the look's date + ``grace_ms``, judged as block totals. SUPPORTED: >= 60 trades and mean > 0 at level ``alpha``.
+    RETIRED: >= 30 trades and mean < 0 at the 5 % level, or this was the last look. Otherwise RUNNING to the next look."""
+    blocks = week // block
+    end = start_ms + blocks * block * WEEK_MS
+    take = (arm_ms >= start_ms) & (arm_ms < end) & (exit_ms <= start_ms + week * WEEK_MS + grace_ms)
+    r = np.asarray(net, dtype=float)[take]
+    bt = bootstrap_t(block_totals(r, arm_ms[take], start_ms, blocks, block), alpha)
+    n = len(r)
+    status, reason = "RUNNING", ""
+    if n >= SUPPORT_MIN_TRADES and bt["p_pos"] <= alpha:
+        status = "SUPPORTED"
+    elif n >= RETIRE_MIN_TRADES and bt["p_neg"] <= RETIRE_ALPHA:
+        status, reason = "RETIRED", "результат значимо отрицательный"
+    elif last:
+        status, reason = "RETIRED", f"не подтвердилась к последней проверке (неделя {week})"
+    return {"week": int(week), "blocks": int(blocks), "block_weeks": int(block), "n": int(n), "mean_r": _mean(r),
+            "total_r": float(r.sum()) if n else 0.0, "mean_block": bt["mean_block"], "p": bt["p_pos"], "p_neg": bt["p_neg"],
+            "alpha": alpha, "lower_block": bt["lower"], "upper95_block": bt["upper95"], "status": status, "reason": reason}
